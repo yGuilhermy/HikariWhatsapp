@@ -31,7 +31,7 @@
   "dependencies": {
     "@gradio/client": "^1.15.2",
     "axios": "^1.13.4",
-    "baileys": "6.7.24",
+    "baileys": "7.0.0-rc14",
     "cheerio": "^1.2.0",
     "dotenv": "^16.5.0",
     "form-data": "^4.0.5",

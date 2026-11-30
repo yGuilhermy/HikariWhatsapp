@@ -193,7 +193,7 @@ async function encodeAnimated(media, signal, description, withSound, frame) {
             const stickerAudioWaveform = audioWaveform(await fs.promises.readFile(waveformPath));
             return {sticker,stickerAudio,stickerAudioWaveform,stickerAudioSeconds:Math.max(1,Math.round(Number(seconds)))};
         }
-        throw new Error('A figurinha animada ultrapassou 500 KB; tente um trecho mais curto ou simples.');
+        throw mediaError('STICKER_SIZE', 'A figurinha gerada a partir desse arquivo ultrapassou o limite de 500 KB imposto pelo whatsapp. Tente novamente com um trecho mais curto, simples ou com menor qualidade.');
     } catch (error) {
         if (error.name === 'AbortError' || signal?.aborted || error.publicMessage) throw error;
         if (error.code === 'ENOENT') throw new Error('Configure o FFmpeg para criar figurinhas de GIFs e vídeos.');

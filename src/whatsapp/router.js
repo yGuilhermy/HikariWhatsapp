@@ -314,6 +314,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
             try {
                 const result = await requestQueue.enqueue(message.chatId,async (signal, hold) => {
                     let reacted = '';
+                    let stopTyping;
                     const markReact = async name => {
                         if (queuedReaction || signal.aborted || (message.isGroup && !message.allowProgress)) return;
                         const emoji = TOOL_REACTIONS[name] || '⏳';
@@ -459,6 +460,9 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                                 result = await tool('convert_currency',{amount:Number(match[1].replace(',','.')),from:match[2].toUpperCase(),to:match[3].toUpperCase()}); break;
                             }
                             default: {
+                                if (!wantsAudio && !requestedStickerTool && ['', 'ia_chat', 'transcrever'].includes(cmd.name)) {
+                                    stopTyping = message.startTyping?.(signal);
+                                }
                                 const wantsQuotedAudio = cmd.name === 'transcrever' ||
                                     /\b(?:transcrev\w*|transcri\w*|[áa]udio|grava[çc][aã]o|dito|disse|falou|resum\w*)\b/iu.test(rawText);
                                 const skipQuotedAudio = message.mediaFromQuote && message.mediaType === 'audio' &&
@@ -539,6 +543,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                             }
                         }
                     } finally {
+                        stopTyping?.();
                         if (reacted && message.react) await message.react('').catch(() => {});
                     }
                 }, () => message.persist?.(stickerRequestLane ? 'sticker' : 'normal'),

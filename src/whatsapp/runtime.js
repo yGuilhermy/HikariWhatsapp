@@ -32,6 +32,60 @@ function acquireSessionLock(directory) {
     throw new Error('Não foi possível reservar a sessão WhatsApp para esta instância.');
 }
 
+async function withSendDeadline(send, timeoutMs, onTimeout) {
+    let timer;
+    try {
+        return await Promise.race([
+            Promise.resolve().then(send),
+            new Promise((_,reject) => {
+                timer = setTimeout(() => {
+                    const error = Object.assign(new Error('O transporte do WhatsApp não concluiu o envio.'),{code:'WA_SEND_TIMEOUT',silent:true});
+                    reject(error);
+                    onTimeout?.(error);
+                },timeoutMs);
+            })
+        ]);
+    } finally { clearTimeout(timer); }
+}
+
+function createTypingIndicator(sendPresence, {delayMs=500, refreshMs=8000}={}) {
+    const chats = new Map();
+    const send = (type,jid) => { void Promise.resolve().then(() => sendPresence(type,jid)).catch(() => {}); };
+
+    function start(jid, signal) {
+        if (signal?.aborted) return () => {};
+        let entry = chats.get(jid);
+        if (!entry) {
+            entry = {users:new Set(),shown:false};
+            chats.set(jid,entry);
+            const show = () => {
+                entry.shown = true;
+                send('composing',jid);
+                entry.timer = setTimeout(show,refreshMs);
+                entry.timer.unref?.();
+            };
+            entry.timer = setTimeout(show,delayMs);
+            entry.timer.unref?.();
+        }
+        const stop = () => {
+            signal?.removeEventListener('abort',stop);
+            if (!entry.users.delete(stop) || entry.users.size) return;
+            clearTimeout(entry.timer);
+            chats.delete(jid);
+            if (entry.shown) send('paused',jid);
+        };
+        entry.users.add(stop);
+        signal?.addEventListener('abort',stop,{once:true});
+        return stop;
+    }
+
+    function clear() {
+        for (const entry of chats.values()) for (const stop of entry.users) stop();
+    }
+
+    return {start,clear};
+}
+
 function createSendLimiter({
     send,isActive,onRestricted,onLimit,onRateLimit,windowMs=60000,minGapMs=2000,
     globalLimit=20,chatLimit=6,now=Date.now,sleep=delay
@@ -110,4 +164,4 @@ function createSendLimiter({
         } finally { lane.pending--; }
     };
 }
-module.exports = {acquireSessionLock,createSendLimiter};
+module.exports = {acquireSessionLock,createSendLimiter,withSendDeadline,createTypingIndicator};

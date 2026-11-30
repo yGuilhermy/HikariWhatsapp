@@ -7,7 +7,7 @@ const {Inbox} = require('./inbox');
 const {openAuthState} = require('./authState');
 const {createRouter} = require('./router');
 const {logger} = require('../utils/logger');
-const {acquireSessionLock,createSendLimiter} = require('./runtime');
+const {acquireSessionLock,createSendLimiter,withSendDeadline,createTypingIndicator} = require('./runtime');
 
 const {userJid,chatJid,isPhoneJid,IdentityMap} = require('./jid');
 function createSentMessageCache(sameUser, {limit=256,maxAgeMs=30*60_000,now=Date.now} = {}) {
@@ -65,16 +65,18 @@ function normalizeIncoming(raw, normalizeMessageContent, {botJids = [], sentMess
     const senderId=identities?.resolve(primary)||primary;
     const canonicalSender=isPhoneJid(senderId)?senderId:candidates.find(isPhoneJid)||senderId;
     if (!/^\d+@(s\.whatsapp\.net|lid)$/.test(canonicalSender)) return null;
+    const chatId = isGroup ? jid : canonicalSender;
+    const replyJid = !isGroup && isPhoneJid(canonicalSender) ? canonicalSender : jid;
     const senderAliases=[...new Set([primary,canonicalSender,...(identities?.aliases(canonicalSender)||[])].filter(Boolean))];
     const bots=new Set(botJids.map(userJid).filter(Boolean));
     const isBot=id=>[...bots].some(bot=>identities?identities.same(id,bot):userJid(id)===bot);
     const quoteSenders = [context.participant, context.participantAlt].map(userJid).filter(Boolean);
     const isReplyToBot = Boolean(quoted && (quoteSenders.some(isBot) ||
-        (context.stanzaId && sentMessageKeys?.has(`${jid}:${context.stanzaId}`))));
+        (context.stanzaId && (sentMessageKeys?.has(`${chatId}:${context.stanzaId}`) || sentMessageKeys?.has(`${jid}:${context.stanzaId}`)))));
     const quotedAuthor = isReplyToBot ? 'Hikari' : quoteSenders.some(id =>
         senderAliases.includes(id) || identities?.same(id, canonicalSender)) ? 'pessoa do pedido atual' :
         quoteSenders.length ? 'outro participante' : 'autoria não identificada';
-    return {id:raw.key.id,key:raw.key,chatId:isGroup ? jid : canonicalSender,senderId:canonicalSender,senderAliases,transportJid:jid,fromMe:false,isGroup,receivedAt:Date.now(),
+    return {id:raw.key.id,key:raw.key,chatId,senderId:canonicalSender,senderAliases,transportJid:jid,replyJid,fromMe:false,isGroup,receivedAt:Date.now(),
         senderName:String(raw.pushName || 'Participante').replace(/[\r\n]/g,' ').slice(0,80),
         isBotMentioned:(textNode.contextInfo?.mentionedJid || []).some(isBot),
         isReplyToBot, quotedAuthor: quoted ? quotedAuthor : undefined,
@@ -130,10 +132,16 @@ async function start({store = new Store()} = {}) {
         ? require('./soundSticker').createSoundStickerSender(wa)
         : null;
     const delivery = new AsyncLocalStorage();
+    const sendWithRecovery = (current, send, timeoutMs) => withSendDeadline(send,timeoutMs,error => {
+        if (stopping || socket !== current) return;
+        logger.warn('Tempo limite no transporte do WhatsApp. Reconectando com a sessão salva; envio incerto não será repetido.');
+        current.end(error);
+    });
     const sendLimited = createSendLimiter({
-        send:(current,jid,payload,{beforeSend,...options}) => delivery.run(beforeSend, () => payload.stickerAudio && sendSoundSticker
-            ? sendSoundSticker(current,jid,payload,options,() => !stopping && socket === current)
-            : current.sendMessage(jid,payload,options)).then(sent => {
+        send:(current,jid,payload,{beforeSend,...options}) => sendWithRecovery(current,
+            () => delivery.run(beforeSend, () => payload.stickerAudio && sendSoundSticker
+                ? sendSoundSticker(current,jid,payload,options,() => !stopping && socket === current)
+                : current.sendMessage(jid,payload,options)), options.mediaUploadTimeoutMs ? 90000 : 45000).then(sent => {
                 sentMessages.remember(sent);
                 return sent;
             }),
@@ -183,6 +191,11 @@ async function start({store = new Store()} = {}) {
             }
         });
         const currentSocket = socket;
+        const typing = createTypingIndicator((type,jid) => {
+            if (!stopping && socket === currentSocket && currentSocket.ws.isOpen) {
+                return currentSocket.sendPresenceUpdate(type,jid);
+            }
+        });
         const learnContacts = contacts => {
             if(stopping||socket!==currentSocket)return;
             for(const contact of contacts||[])identities.learnContact(contact);
@@ -195,12 +208,32 @@ async function start({store = new Store()} = {}) {
         currentSocket.ev.on('groups.upsert',groups => {
             if(!stopping&&socket===currentSocket)for(const group of groups||[])learnContacts(group.participants);
         });
+        currentSocket.ws.on('CB:ack,class:message', ({attrs}) => {
+            if (stopping || socket !== currentSocket || !attrs?.id) return;
+            const id = String(attrs.id).replace(/[^a-zA-Z0-9_-]/g,'').slice(0,64);
+            if (attrs.error) {
+                const reason = String(attrs.error).replace(/[^a-zA-Z0-9_-]/g,'').slice(0,48);
+                logger.event('warn','send-rejected', 'Servidor WhatsApp recusou ' + id + ' (código ' + reason + ').');
+            } else {
+                logger.event('zap','send-server-ack','Servidor WhatsApp confirmou o recebimento de ' + id + '.');
+            }
+        });
+        currentSocket.ev.on('messages.update', updates => {
+            if (stopping || socket !== currentSocket) return;
+            for (const {key,update} of updates) {
+                if (!key?.fromMe || !key.id) continue;
+                if (update?.status === wa.proto.WebMessageInfo.Status.DELIVERY_ACK) {
+                    logger.event('zap','send-delivered','Entrega confirmada pelo WhatsApp para a mensagem ' + key.id + '.');
+                }
+            }
+        });
         currentSocket.ev.on('creds.update',() => {
             if (stopping || socket !== currentSocket) return;
             const persist = saveCreds;
             saveChain = saveChain.then(persist).catch(() => logger.error('Falha ao salvar sessão WhatsApp.'));
         });
         currentSocket.ev.on('connection.update',update => {
+            if (update.connection === 'close') typing.clear();
             if (stopping || socket !== currentSocket) return;
             if (update.receivedPendingNotifications) clearTimeout(initialBufferTimer);
             if (update.qr) {
@@ -223,6 +256,20 @@ async function start({store = new Store()} = {}) {
                         () => logger.event('warn','initial-buffer-released'));
                 },10000);
                 initialBufferTimer.unref();
+                currentSocket.fetchAccountReachoutTimelock?.().then(status => {
+                    if (stopping || socket !== currentSocket) return;
+                    if (status.isActive) {
+                        const until = status.timeEnforcementEnds;
+                        logger.event('warn','send-restricted',
+                            'WhatsApp relatou restrição de envio ativa (' + status.enforcementType + ')' +
+                            (Number.isFinite(until?.getTime()) ? ' até ' + until.toISOString() : ' sem horário de término informado') + '.');
+                    } else logger.event('zap','send-standing-ok','WhatsApp não informou restrição de alcance ativa na sessão vinculada.');
+                }).catch(error => {
+                    if (stopping || socket !== currentSocket) return;
+                    const code = Number(error?.output?.statusCode);
+                    logger.event('warn','send-standing-unknown','WhatsApp não respondeu à consulta de restrições' +
+                        (Number.isInteger(code) ? ' (código ' + code + ')' : '') + '.');
+                });
                 notifyOwners(currentSocket).catch(() => logger.warn('Falha na confirmação ao proprietário.'));
                 const recover = () => {
                     if (stopping || socket !== currentSocket || router.queue.paused) return;
@@ -303,30 +350,36 @@ async function start({store = new Store()} = {}) {
                 } finally { mediaSignal.removeEventListener('abort',abort); stream.destroy(); }
                 return {buffer:Buffer.concat(chunks),mimetype:node.mimetype || ({image:'image/jpeg',video:'video/mp4',sticker:'image/webp',audio:'audio/ogg'}[normalized.mediaType]),type:normalized.mediaType};
             })();
+            const replyKey = normalized.replyJid === normalized.transportJid
+                ? raw.key : {...raw.key,remoteJid:normalized.replyJid};
+            const quotedReply = replyKey === raw.key ? raw : {...raw,key:replyKey};
             normalized.react = async emoji => {
                 try {
                     if (stopping || socket !== currentSocket) return;
                     logger.zap(`Reagindo com "${emoji || 'remover'}" na mensagem ${raw.key.id}`);
-                    await currentSocket.sendMessage(normalized.transportJid, { react: { text: String(emoji || ''), key: raw.key } });
+                    await withSendDeadline(() => currentSocket.sendMessage(normalized.replyJid,
+                        {react:{text:String(emoji || ''),key:replyKey}}), 20000);
                 } catch {}
             };
             normalized.delete = async () => {
                 try {
                     if (stopping || socket !== currentSocket) return false;
                     logger.zap(`Excluindo mensagem ${raw.key.id} no chat ${normalized.transportJid}`);
-                    await currentSocket.sendMessage(normalized.transportJid, { delete: raw.key });
+                    await currentSocket.sendMessage(normalized.replyJid, {delete:replyKey});
                     return true;
                 } catch (err) {
                     logger.warn(`Não foi possível excluir a mensagem: ${err.message}`);
                     return false;
                 }
             };
+            normalized.startTyping = signal => typing.start(normalized.replyJid,signal);
             let readReceiptAttempted = false;
             normalized.send = async (payload, options = {}) => {
-                const targetJid = options.targetJid || payload.targetJid || normalized.transportJid;
+                const targetJid = options.targetJid || payload.targetJid || normalized.replyJid;
+                const replyingHere = targetJid === normalized.replyJid || targetJid === normalized.transportJid;
                 const sendReply = async content => {
                     if (stopping || socket !== currentSocket) throw new Error('Conexão WhatsApp interrompida; tente novamente após reconectar.');
-                    const sendOptions = targetJid === normalized.transportJid ? { quoted: raw } : {};
+                    const sendOptions = replyingHere ? {quoted:targetJid === normalized.replyJid ? quotedReply : raw} : {};
                     if (content.audio || content.video || content.document || content.image || content.sticker) {
                         sendOptions.mediaUploadTimeoutMs = 45000;
                     }
@@ -340,12 +393,12 @@ async function start({store = new Store()} = {}) {
                     };
                     const sent = await sendLimited(currentSocket, targetJid, content, sendOptions, options.signal,
                         options.queueNotice ? 'notice' : options.help ? 'help' : options.stickerDelivery ? 'sticker' : 'normal');
-                    if (sent) logger.event('zap', 'outgoing', `Resposta enviada para ${targetJid}: ${typeof content.text === 'string' ? content.text : Object.keys(content).join(', ')}`);
+                    if (sent) logger.event('zap', 'outgoing', `Mensagem ${sent.key?.id || "(sem ID)"} entregue ao socket local para ${targetJid}: ${typeof content.text === 'string' ? content.text : Object.keys(content).join(', ')}`);
                     if (sent?.key?.id) {
-                        sentMessageKeys.add(`${targetJid}:${sent.key.id}`);
+                        sentMessageKeys.add(`${replyingHere ? normalized.chatId : identities.resolve(targetJid) || targetJid}:${sent.key.id}`);
                         if (sentMessageKeys.size > 2000) sentMessageKeys.delete(sentMessageKeys.values().next().value);
                     }
-                    if (!readReceiptAttempted && targetJid === normalized.transportJid && !stopping && socket === currentSocket) {
+                    if (!readReceiptAttempted && replyingHere && !stopping && socket === currentSocket) {
                         readReceiptAttempted = true;
                         void Promise.resolve().then(() => currentSocket.readMessages([raw.key])).catch(() => {
                             logger.warn('Resposta enviada, mas não foi possível confirmar a leitura da mensagem.');
@@ -355,7 +408,9 @@ async function start({store = new Store()} = {}) {
                 };
                 for (const value of Object.values(payload)) if (Buffer.isBuffer(value) && value.length > config.maxMediaBytes) throw new Error('Arquivo acima do limite de envio.');
                 if (typeof payload.text === 'string') {
-                    return sendReply({text:payload.text.slice(0,24000)});
+                    const stopTyping = options.queueNotice ? undefined : typing.start(targetJid,options.signal);
+                    try { return await sendReply({text:payload.text.slice(0,24000)}); }
+                    finally { stopTyping?.(); }
                 }
                 const cleanPayload = {...payload};
                 delete cleanPayload.targetJid;
