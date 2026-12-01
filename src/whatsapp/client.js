@@ -7,6 +7,8 @@ const {Inbox} = require('./inbox');
 const {openAuthState} = require('./authState');
 const {createRouter} = require('./router');
 const {logger} = require('../utils/logger');
+const {mediaError} = require('../services/mediaErrors');
+const {createQuotedMediaRecovery,isViewOnce} = require('./mediaRecovery');
 const {acquireSessionLock,createSendLimiter,withSendDeadline,createTypingIndicator} = require('./runtime');
 
 const {userJid,chatJid,isPhoneJid,IdentityMap} = require('./jid');
@@ -29,6 +31,30 @@ function createSentMessageCache(sameUser, {limit=256,maxAgeMs=30*60_000,now=Date
             }
             if (record.jid === remoteJid || sameUser(record.jid,remoteJid)) return record.message;
         }
+    };
+}
+
+function createRecentMediaCache({now=Date.now,limit=256,maxAgeMs=30*60_000}={}) {
+    const entries = new Map();
+    return message => {
+        const {chatId,id,mediaType,mediaNode,mediaFromQuote,quotedMessageId,mediaOnce} = message;
+        if (mediaNode?.url || mediaNode?.directPath) {
+            if (!mediaFromQuote && !mediaOnce && !mediaNode.viewOnce) {
+                const {url,directPath,mediaKey,fileLength,mimetype} = mediaNode;
+                entries.set(JSON.stringify([chatId,id,mediaType]),{node:{url,directPath,mediaKey,fileLength,mimetype},at:now()});
+                if (entries.size > limit) entries.delete(entries.keys().next().value);
+            }
+            return mediaNode;
+        }
+        if (!mediaFromQuote || !quotedMessageId || mediaOnce || mediaNode?.viewOnce) return mediaNode;
+        const key = JSON.stringify([chatId,quotedMessageId,mediaType]);
+        const saved = entries.get(key);
+        if (!saved) return mediaNode;
+        if (now()-saved.at >= maxAgeMs) {
+            entries.delete(key);
+            return mediaNode;
+        }
+        return saved.node;
     };
 }
 
@@ -82,7 +108,9 @@ function normalizeIncoming(raw, normalizeMessageContent, {botJids = [], sentMess
         isReplyToBot, quotedAuthor: quoted ? quotedAuthor : undefined,
         text:content.conversation || textNode.text || textNode.caption || '',
         hasMedia:Boolean(mediaType),mediaType,mediaFromQuote:Boolean(!currentType && mediaType),mediaNode:mediaContent[`${mediaType}Message`],
+        mediaOnce:isViewOnce(currentType ? raw.message : quoted) || Boolean(mediaContent[mediaType+'Message']?.viewOnce),
         quotedMessageId:quoted ? context.stanzaId : undefined,
+        quotedParticipant:quoted ? quoteSenders[0] : undefined,
         quotedText:quotedContent.conversation || quotedContent.extendedTextMessage?.text || ''};
 }
 async function start({store = new Store()} = {}) {
@@ -99,6 +127,8 @@ async function start({store = new Store()} = {}) {
     }
     process.once('exit',releaseLock);
     const {state,saveCreds,flush} = await openAuthState(config.authDir,wa);
+    const webVersion = await wa.fetchLatestWaWebVersion({signal:AbortSignal.timeout(7000)});
+    if (!webVersion.isLatest) logger.warn('Não foi possível consultar a versão atual do WhatsApp Web; usando a versão do Baileys.');
     logger.system(state.creds.me?.id ? 'Sessão salva encontrada; validando login no WhatsApp.' : 'Sem login salvo; aguardando QR code para pareamento.');
     if (config.notifyOwnerOnConnect && !config.ownerNumbers.length) logger.warn('Configure WHATSAPP_OWNER_NUMBERS para receber a confirmação de conexão.');
     const router = createRouter({store});
@@ -111,6 +141,7 @@ async function start({store = new Store()} = {}) {
     const identities = new IdentityMap(path.join(config.dataDir,'identities.json'));
     process.once('exit',()=>identities.flush());
     const sentMessageKeys = new Set();
+    const resolveMedia = createRecentMediaCache();
     const sentMessages = createSentMessageCache((first,second) => identities.same(first,second));
     let socket, timer, stableTimer, stopping = false, attempts = 0, qrCount = 0;
     let saveChain = Promise.resolve();
@@ -182,7 +213,7 @@ async function start({store = new Store()} = {}) {
         if (stopping) return;
         await saveChain;
         if (stopping) return;
-        socket = wa.default({auth:state,logger:pino({level:'silent'}),markOnlineOnConnect:false,syncFullHistory:false,
+        socket = wa.default({...(webVersion.isLatest ? {version:webVersion.version} : {}),auth:state,logger:pino({level:'silent'}),markOnlineOnConnect:false,syncFullHistory:false,
             shouldSyncHistoryMessage:() => false,defaultQueryTimeoutMs:45000,
             getMessage:async key => sentMessages.get(key),
             patchMessageBeforeSending:message => {
@@ -191,6 +222,11 @@ async function start({store = new Store()} = {}) {
             }
         });
         const currentSocket = socket;
+        const quotedRecovery = createQuotedMediaRecovery({
+            request:key => currentSocket.requestPlaceholderResend(key),
+            normalize:wa.normalizeMessageContent,
+            identifyChat:jid => identities.resolve(jid) || jid
+        });
         const typing = createTypingIndicator((type,jid) => {
             if (!stopping && socket === currentSocket && currentSocket.ws.isOpen) {
                 return currentSocket.sendPresenceUpdate(type,jid);
@@ -233,7 +269,10 @@ async function start({store = new Store()} = {}) {
             saveChain = saveChain.then(persist).catch(() => logger.error('Falha ao salvar sessão WhatsApp.'));
         });
         currentSocket.ev.on('connection.update',update => {
-            if (update.connection === 'close') typing.clear();
+            if (update.connection === 'close') {
+                typing.clear();
+                quotedRecovery.clear();
+            }
             if (stopping || socket !== currentSocket) return;
             if (update.receivedPendingNotifications) clearTimeout(initialBufferTimer);
             if (update.qr) {
@@ -329,10 +368,29 @@ async function start({store = new Store()} = {}) {
                 return true;
             }});
             logger.event('zap', 'incoming', `Mensagem recebida de "${normalized.senderName}" (${normalized.senderId}) no chat ${normalized.chatId} [${normalized.isGroup ? 'GRUPO' : 'PRIVADO'}] | Texto: "${normalized.text}"${normalized.hasMedia ? ` | Anexo: ${normalized.mediaType}` : ''}`);
+            const mediaNode = resolveMedia(normalized);
             let mediaPromise;
-            normalized.getMedia = signal => mediaPromise ||= (async () => {
-                const node = normalized.mediaNode;
+            normalized.getMedia = (signal,{recoverQuoted=false}={}) => mediaPromise ||= (async () => {
+                let node = mediaNode;
                 if (!node) return null;
+                if (recoverQuoted && !normalized.mediaOnce && !node.url && !node.directPath) {
+                    const cached = sentMessages.get({id:normalized.quotedMessageId,remoteJid:normalized.transportJid});
+                    const original = cached && !isViewOnce(cached) && wa.normalizeMessageContent(cached)?.[normalized.mediaType+'Message'];
+                    if (!original?.viewOnce && (original?.url || original?.directPath)) node = original;
+                    else {
+                        const recovered = await quotedRecovery.recover(normalized,signal);
+                        logger.zap(recovered ? 'WhatsApp devolveu a mídia original citada.' :
+                            'WhatsApp não devolveu a mídia original citada no prazo.');
+                        if (recovered) node = recovered;
+                    }
+                    signal?.throwIfAborted();
+                }
+                if (!node.url && !node.directPath) {
+                    if (recoverQuoted && normalized.mediaOnce) {
+                        throw mediaError('MEDIA_VIEW_ONCE_UNAVAILABLE','Essa mídia de visualização única foi citada sem o arquivo original. Peça para a pessoa reenviar como mídia normal.');
+                    }
+                    throw mediaError('MEDIA_PATH_MISSING','O WhatsApp não disponibilizou o arquivo original dessa citação. Peça para reenviar a mídia e use >view na nova mensagem.');
+                }
                 if (Number(node.fileLength || 0) > config.maxMediaBytes) throw new Error('Anexo acima do limite de mídia.');
                 const mediaSignal = signal ? AbortSignal.any([signal,AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000);
                 const stream = await wa.downloadContentFromMessage(node,normalized.mediaType,{options:{signal:mediaSignal,timeout:45000}});
@@ -435,6 +493,8 @@ async function start({store = new Store()} = {}) {
         currentSocket.ev.on('messages.upsert',event => {
             if (stopping || socket !== currentSocket) return;
             for (const raw of event.messages) {
+                const recoveredQuote = quotedRecovery.accept(raw);
+                if (event.requestId && recoveredQuote) continue;
                 if (!isRecentIncoming(event.type,raw)) continue;
                 try { dispatch(raw); } catch (error) { logger.error('Falha ao receber pedido:',error); }
             }
@@ -457,4 +517,4 @@ async function start({store = new Store()} = {}) {
     }
     return {stop,router};
 }
-module.exports = { start, normalizeIncoming, isRecentIncoming, releaseInitialBuffer, createSentMessageCache, chatJid };
+module.exports = { start, normalizeIncoming, isRecentIncoming, releaseInitialBuffer, createSentMessageCache, createRecentMediaCache, chatJid };

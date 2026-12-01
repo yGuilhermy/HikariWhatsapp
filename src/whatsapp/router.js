@@ -10,7 +10,7 @@ const {normalizeMediaUrl} = require('../services/mediaService');
 const MEDIA_DOWNLOADS = new Set(['download_audio','download_video','search_and_download_music']);
 const STICKER_COMMANDS = new Set(['sticker','figurinha','sticker_som','toimg','sticker2image']);
 const STICKER_TOOLS = new Set(['create_sticker','create_sound_sticker','sticker_to_image']);
-const MEDIA_COMMANDS = new Set(['sticker_som','baixar_audio','baixar_musica','baixar_video','musica','baixar_musica_deezer']);
+const MEDIA_COMMANDS = new Set(['view','ver','sticker_som','baixar_audio','baixar_musica','baixar_video','musica','baixar_musica_deezer']);
 const TOOL_REACTIONS = {search_web:'🔎',check_steam:'🎮',search_game:'🧲',download_game_torrent:'📦',convert_currency:'💱',generate_image:'🎨',create_sticker:'✂️',create_sound_sticker:'✂️',sticker_to_image:'🖼️',download_video:'🎬',download_audio:'🎵',search_and_download_music:'🎵',send_voice_note:'🎙️',anime_source:'🔍'};
 const TOOL_LABELS = {
     search_web:'Pesquisa web', check_steam:'Steam', convert_currency:'Conversão de moedas',
@@ -379,7 +379,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                                 const targetJid = wantsDm ? message.senderId : undefined;
                                 const sendPayload = wantsDm ? {targetJid} : {};
                                 if (message.hasMedia) {
-                                    const media = await hold(() => message.getMedia(signal));
+                                    const media = await hold(() => message.getMedia(signal,{recoverQuoted:true}));
                                     if (!media?.buffer) throw new Error('Não foi possível obter a mídia solicitada.');
                                     if (media.type === 'image') {
                                         sendPayload.image = media.buffer;
