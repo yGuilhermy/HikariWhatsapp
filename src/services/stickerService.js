@@ -13,11 +13,13 @@ const STATIC_LIMIT = 100 * 1024;
 const DESCRIPTION_LIMIT = 128;
 const MAX_ANIMATION_SECONDS = 10;
 const MAX_ANIMATION_MS = MAX_ANIMATION_SECONDS * 1000;
+const MAX_ANIMATION_FPS = 24;
 const frames = {
     contain: { fit:'contain', background:{r:0,g:0,b:0,alpha:0},
-        filter:'scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0' },
-    crop: { fit:'cover', position:'centre', filter:"crop='min(iw,ih)':'min(iw,ih)':exact=1,scale=512:512,format=rgba" },
-    fill: { fit:'fill', filter:'scale=512:512,format=rgba' }
+        filter:size => `scale=${size}:${size}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=area` },
+    crop: { fit:'cover', position:'centre',
+        filter:size => `crop='min(iw,ih)':'min(iw,ih)':exact=1,scale=${size}:${size}:flags=area` },
+    fill: { fit:'fill', filter:size => `scale=${size}:${size}:flags=area` }
 };
 
 function stickerFrame(framing) {
@@ -138,62 +140,112 @@ async function toSoundSticker(media, signal, name, framing = 'contain') {
     return encodeAnimated(media, signal, name, true, stickerFrame(framing));
 }
 
+async function videoSeconds(input, inputOptions, signal) {
+    try {
+        const {stdout} = await run(config.ffprobePath, ['-v','error',...inputOptions,'-select_streams','v:0',
+            '-show_entries','stream=duration:format=duration','-of','json',input], {signal,timeout:3000,maxOutput:8192});
+        const {streams,format} = JSON.parse(stdout);
+        const duration = Number(streams?.[0]?.duration) || Number(format?.duration);
+        if (duration > 0) return Math.min(duration,MAX_ANIMATION_SECONDS);
+    } catch (error) {
+        if (signal?.aborted) throw error;
+    }
+    return null;
+}
+
+function fitAnimation(projectedBytes, duration) {
+    const pressure = projectedBytes / ANIMATED_LIMIT;
+    if (pressure < 1.35) return {detailSize:320,fps:22,quality:36};
+    if (pressure < 2.1) return {detailSize:224,fps:20,quality:25};
+    if (duration <= 7) return {detailSize:160,fps:18,quality:16};
+    if (pressure < 2.9) return {detailSize:144,fps:16,quality:12};
+    return {detailSize:128,fps:14,quality:7};
+}
+
 async function encodeAnimated(media, signal, description, withSound, frame) {
     signal?.throwIfAborted();
-    const duration = String(MAX_ANIMATION_SECONDS);
     const formats = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm';
     const inputOptions = ['-protocol_whitelist','file,pipe','-format_whitelist',withSound ? formats : formats+',gif,webp_pipe'];
-    const profiles = withSound ? [[10,39],[8,28],[6,18],[5,15]] : [[12,46],[9,32],[7,18]];
     const directory = fs.mkdtempSync(path.join(os.tmpdir(),'hikari-sticker-'));
     try {
         const input = path.join(directory,'input');
-        const output = path.join(directory,'sticker.webp');
         await fs.promises.writeFile(input,media.buffer);
-        let useFrameEncoder = false;
-        for (const [fps,quality] of profiles) {
-            signal?.throwIfAborted();
-            const convert = async encoder => {
-                await run(config.ffmpegPath || 'ffmpeg', ['-nostdin','-hide_banner','-loglevel','error','-y',
-                    '-filter_threads','1',...inputOptions,'-max_pixels','16000000','-threads','1','-t',duration,'-i',input,
-                    '-vf','fps='+fps+",scale=w='iw*sar':h=ih,setsar=1,"+frame.filter+',setsar=1',
-                    '-c:v',encoder,'-compression_level','1','-q:v',String(quality),'-loop','0','-an',output], {signal,timeout:30000});
-                return withDescription(await fs.promises.readFile(output),description);
-            };
-            let sticker = await convert(useFrameEncoder ? 'libwebp' : 'libwebp_anim');
-            if (sticker.length > ANIMATED_LIMIT) continue;
-            if (!withSound) return sticker;
 
-            let animationMs = await getAnimationDuration(sticker);
-            if (!animationMs && !useFrameEncoder) {
-                useFrameEncoder = true;
-                sticker = await convert('libwebp');
-                if (sticker.length > ANIMATED_LIMIT) continue;
+        const encode = async ({detailSize,fps,quality}, seconds, start=0, encoder='libwebp_anim') => {
+            signal?.throwIfAborted();
+            // Work at lower detail when needed, then restore the display size of the whole frame.
+            const frameFilter = frame.filter(detailSize) + `,format=yuva420p,pad=${detailSize}:${detailSize}:(ow-iw)/2:(oh-ih)/2:color=black@0`;
+            const restoreSize = detailSize === SIZE ? '' : `,scale=${SIZE}:${SIZE}:flags=bilinear`;
+            const videoFilter = `fps='if(gt(source_fps,0),min(source_fps,${fps}),${fps})',scale=w='iw*sar':h=ih,setsar=1,`
+                + frameFilter + restoreSize;
+            const output = path.join(directory,'sticker.webp');
+            await run(config.ffmpegPath || 'ffmpeg', ['-nostdin','-hide_banner','-loglevel','error','-y',
+                '-filter_threads','1',...inputOptions,'-max_pixels','16000000','-threads','1','-ss',String(start),'-i',input,
+                '-t',String(seconds),'-map','0:v:0','-vf',videoFilter,'-c:v',encoder,'-compression_level','1',
+                '-quality',String(quality),'-loop','0','-an',output], {signal,timeout:30000});
+            return fs.promises.readFile(output);
+        };
+
+        const duration = await videoSeconds(input,inputOptions,signal);
+        const fullProfile = {detailSize:SIZE,fps:MAX_ANIMATION_FPS,quality:52};
+        let profile = fullProfile;
+        if (duration === null || duration > 2.5) {
+            const sampleSeconds = 0.8;
+            const start = duration === null ? 0 : (duration-sampleSeconds)/2;
+            try {
+                const sample = await encode(fullProfile,sampleSeconds,start);
+                const projectedBytes = sample.length * (duration ?? MAX_ANIMATION_SECONDS)/sampleSeconds;
+                if (projectedBytes > ANIMATED_LIMIT) profile = fitAnimation(projectedBytes,duration ?? MAX_ANIMATION_SECONDS);
+            } catch (error) {
+                if (signal?.aborted || !['MEDIA_PROCESS_FAILED','MEDIA_TIMEOUT','ENOENT'].includes(error.code)) throw error;
+            }
+        }
+
+        let sticker = withDescription(await encode(profile,MAX_ANIMATION_SECONDS),description);
+        if (sticker.length > ANIMATED_LIMIT) {
+            const estimatedDuration = duration ?? MAX_ANIMATION_SECONDS;
+            const compact = estimatedDuration <= 7
+                ? {detailSize:128,fps:17,quality:10}
+                : {detailSize:112,fps:12,quality:7};
+            profile = profile === fullProfile ? fitAnimation(sticker.length,estimatedDuration) : compact;
+            sticker = withDescription(await encode(profile,MAX_ANIMATION_SECONDS),description);
+        }
+        if (sticker.length > ANIMATED_LIMIT) {
+            throw mediaError('STICKER_SIZE', 'A figurinha passou do limite de 500 KB do WhatsApp. Tente um trecho mais curto ou simples.');
+        }
+        if (!withSound) return sticker;
+
+        let animationMs = await getAnimationDuration(sticker);
+        if (!animationMs) {
+            // The animation encoder can collapse identical frames to a still image.
+            const unmerged = withDescription(await encode(profile,MAX_ANIMATION_SECONDS,0,'libwebp'),description);
+            if (unmerged.length <= ANIMATED_LIMIT) {
+                sticker = unmerged;
                 animationMs = await getAnimationDuration(sticker);
             }
-            if (!animationMs) {
-                throw mediaError('STICKER_SOUND_ANIMATION', 'Use um vídeo um pouco mais longo para criar a figurinha com som.');
-            }
-            const audioPath = path.join(directory,'sound.ogg');
-            const waveformPath = path.join(directory,'waveform.pcm');
-            const seconds = (Math.min(animationMs,MAX_ANIMATION_MS)/1000).toFixed(3);
-            const audioFilter = 'aresample=48000:async=1:first_pts=0,apad';
-            try {
-                await run(config.ffmpegPath || 'ffmpeg', ['-nostdin','-hide_banner','-loglevel','error','-y',...inputOptions,
-                    '-i',input,'-map','0:a:0','-vn','-af',audioFilter,'-t',seconds,'-ac','1','-c:a','libopus','-b:a','32k',audioPath,
-                    '-map','0:a:0','-vn','-af',audioFilter,'-t',seconds,'-ac','1','-ar','4000','-f','s16le',waveformPath],
-                    {signal,timeout:30000});
-            } catch (error) {
-                if (signal?.aborted || error.code === 'ENOENT' || (error.code && !['MEDIA_PROCESS_FAILED','MEDIA_NO_FILE'].includes(error.code))) throw error;
-                throw mediaError('STICKER_SOUND_NO_AUDIO', 'Não consegui extrair o som. Confira se o vídeo tem uma faixa de áudio.');
-            }
-            const stickerAudio = await fs.promises.readFile(audioPath);
-            if (!stickerAudio.subarray(0,64).includes('OpusHead')) {
-                throw mediaError('STICKER_SOUND_NO_AUDIO', 'Não encontrei áudio utilizável nesse vídeo.');
-            }
-            const stickerAudioWaveform = audioWaveform(await fs.promises.readFile(waveformPath));
-            return {sticker,stickerAudio,stickerAudioWaveform,stickerAudioSeconds:Math.max(1,Math.round(Number(seconds)))};
         }
-        throw mediaError('STICKER_SIZE', 'A figurinha gerada a partir desse arquivo ultrapassou o limite de 500 KB imposto pelo whatsapp. Tente novamente com um trecho mais curto, simples ou com menor qualidade.');
+        if (!animationMs) {
+            throw mediaError('STICKER_SOUND_ANIMATION', 'Use um vídeo um pouco mais longo ou com movimento para criar a figurinha com som.');
+        }
+        const audioPath = path.join(directory,'sound.ogg');
+        const waveformPath = path.join(directory,'waveform.pcm');
+        const seconds = (Math.min(animationMs,MAX_ANIMATION_MS)/1000).toFixed(3);
+        const audioFilter = 'aresample=48000:async=1:first_pts=0,apad';
+        try {
+            await run(config.ffmpegPath || 'ffmpeg', ['-nostdin','-hide_banner','-loglevel','error','-y',...inputOptions,
+                '-i',input,'-map','0:a:0','-vn','-af',audioFilter,'-t',seconds,'-ac','1','-c:a','libopus','-b:a','32k',audioPath,
+                '-map','0:a:0','-vn','-af',audioFilter,'-t',seconds,'-ac','1','-ar','4000','-f','s16le',waveformPath],
+                {signal,timeout:30000});
+        } catch (error) {
+            if (signal?.aborted || error.code === 'ENOENT' || (error.code && !['MEDIA_PROCESS_FAILED','MEDIA_NO_FILE'].includes(error.code))) throw error;
+            throw mediaError('STICKER_SOUND_NO_AUDIO', 'Não consegui extrair o som. Confira se o vídeo tem uma faixa de áudio.');
+        }
+        const stickerAudio = await fs.promises.readFile(audioPath);
+        if (!stickerAudio.subarray(0,64).includes('OpusHead')) {
+            throw mediaError('STICKER_SOUND_NO_AUDIO', 'Não encontrei áudio utilizável nesse vídeo.');
+        }
+        const stickerAudioWaveform = audioWaveform(await fs.promises.readFile(waveformPath));
+        return {sticker,stickerAudio,stickerAudioWaveform,stickerAudioSeconds:Math.max(1,Math.round(Number(seconds)))};
     } catch (error) {
         if (error.name === 'AbortError' || signal?.aborted || error.publicMessage) throw error;
         if (error.code === 'ENOENT') throw new Error('Configure o FFmpeg para criar figurinhas de GIFs e vídeos.');
@@ -222,7 +274,10 @@ async function stickerToImage(media, signal) {
     signal?.throwIfAborted();
     const metadata = await sharp(media.buffer,{limitInputPixels:40000000}).metadata();
     const animated = metadata.pages > 1;
-    const pipeline = sharp(media.buffer,{animated,limitInputPixels:40000000})
+    // Allow all frames the animation encoder can generate on the sticker canvas.
+    const ownCanvas = metadata.width === SIZE && (metadata.pageHeight ?? metadata.height) === SIZE;
+    const pixelLimit = animated && ownCanvas ? SIZE*SIZE*MAX_ANIMATION_FPS*MAX_ANIMATION_SECONDS : 40000000;
+    const pipeline = sharp(media.buffer,{animated,limitInputPixels:pixelLimit})
         .flatten({background:'#ffffff'});
     const buffer = await (animated ? pipeline.gif({loop:0,effort:2,keepDuplicateFrames:true}) : pipeline.png()).toBuffer();
     signal?.throwIfAborted();
