@@ -5,6 +5,7 @@ const config = require('../config');
 const {Store} = require('./store');
 const {Inbox} = require('./inbox');
 const {openAuthState} = require('./authState');
+const {disconnectAction} = require('./login');
 const {createRouter} = require('./router');
 const {logger} = require('../utils/logger');
 const {mediaError} = require('../services/mediaErrors');
@@ -113,8 +114,8 @@ function normalizeIncoming(raw, normalizeMessageContent, {botJids = [], sentMess
         quotedParticipant:quoted ? quoteSenders[0] : undefined,
         quotedText:quotedContent.conversation || quotedContent.extendedTextMessage?.text || ''};
 }
-async function start({store = new Store()} = {}) {
-    const wa = await import('baileys');
+async function start({choosePairing,showPairingCode,store = new Store(),baileys} = {}) {
+    const wa = baileys || await import('baileys');
     const pino = require('pino');
     const qrcode = require('qrcode-terminal');
     fs.mkdirSync(config.authDir,{recursive:true,mode:0o700});
@@ -126,10 +127,29 @@ async function start({store = new Store()} = {}) {
         throw error;
     }
     process.once('exit',releaseLock);
-    const {state,saveCreds,flush} = await openAuthState(config.authDir,wa);
-    const webVersion = await wa.fetchLatestWaWebVersion({signal:AbortSignal.timeout(7000)});
+    let auth, pairing, webVersion;
+    try {
+        auth = await openAuthState(config.authDir,wa);
+        const creds = auth.state.creds;
+        if (!creds.me?.id || !creds.account) {
+            pairing = await choosePairing();
+            if (!pairing) {
+                releaseLock();
+                process.removeListener('exit',releaseLock);
+                return null;
+            }
+            delete creds.me;
+            delete creds.pairingCode;
+        }
+        webVersion = await wa.fetchLatestWaWebVersion({signal:AbortSignal.timeout(7000)});
+    } catch (error) {
+        releaseLock();
+        process.removeListener('exit',releaseLock);
+        throw error;
+    }
+    const {state,saveCreds,flush} = auth;
     if (!webVersion.isLatest) logger.warn('Não foi possível consultar a versão atual do WhatsApp Web; usando a versão do Baileys.');
-    logger.system(state.creds.me?.id ? 'Sessão salva encontrada; validando login no WhatsApp.' : 'Sem login salvo; aguardando QR code para pareamento.');
+    logger.system(pairing ? 'Aguardando pareamento no WhatsApp.' : 'Sessão salva encontrada; validando login no WhatsApp.');
     if (config.notifyOwnerOnConnect && !config.ownerNumbers.length) logger.warn('Configure WHATSAPP_OWNER_NUMBERS para receber a confirmação de conexão.');
     const router = createRouter({store});
     const inbox = new Inbox(path.join(config.dataDir,'pending-requests'),wa.BufferJSON,reason => {
@@ -139,12 +159,19 @@ async function start({store = new Store()} = {}) {
     const processing = new Set();
     let replayTimer, initialBufferTimer;
     const identities = new IdentityMap(path.join(config.dataDir,'identities.json'));
-    process.once('exit',()=>identities.flush());
+    const flushIdentities = () => identities.flush();
+    process.once('exit',flushIdentities);
     const sentMessageKeys = new Set();
     const resolveMedia = createRecentMediaCache();
     const sentMessages = createSentMessageCache((first,second) => identities.same(first,second));
     let socket, timer, stableTimer, stopping = false, attempts = 0, qrCount = 0;
     let saveChain = Promise.resolve();
+    let settle, stopPromise;
+    const finished = new Promise(resolve => { settle = resolve; });
+    const endSession = (reason, reset = false) => {
+        if (stopping) return;
+        void stop(reason).catch(error => logger.event('error','auth-save',error)).then(() => settle({reason,reset}));
+    };
     function halt(reason) {
         if (stopping) return;
         stopping = true;
@@ -178,7 +205,7 @@ async function start({store = new Store()} = {}) {
             }),
         isActive:current => !stopping && socket === current,
         onRateLimit:() => logger.event('warn','send-rate-limit'),
-        onRestricted:code => halt(`Envio recusado pelo WhatsApp (${code}); novos envios e reconexões interrompidos. Confira a conta no aplicativo oficial.`)
+        onRestricted:code => endSession(`Envio recusado pelo WhatsApp (${code}); novos envios e reconexões interrompidos. Confira a conta no aplicativo oficial.`)
     });
     const notifiedOwners = new Set();
     const notifyingOwners = new Set();
@@ -268,6 +295,7 @@ async function start({store = new Store()} = {}) {
             const persist = saveCreds;
             saveChain = saveChain.then(persist).catch(() => logger.error('Falha ao salvar sessão WhatsApp.'));
         });
+        let pairingRequested = false;
         currentSocket.ev.on('connection.update',update => {
             if (update.connection === 'close') {
                 typing.clear();
@@ -276,14 +304,30 @@ async function start({store = new Store()} = {}) {
             if (stopping || socket !== currentSocket) return;
             if (update.receivedPendingNotifications) clearTimeout(initialBufferTimer);
             if (update.qr) {
-                if (++qrCount > 2) {
-                    halt('Prazo de pareamento encerrado. Nenhuma nova tentativa automática será feita; confira se a conta permite adicionar dispositivos.');
+                if (!pairing) {
+                    endSession('O WhatsApp solicitou pareamento para a sessão salva.', true);
                     return;
                 }
-                logger.event('system', 'pairing');
-                qrcode.generate(update.qr, { small: true }, drawing => process.stdout.write(drawing));
+                qrCount++;
+                if (pairing.method === 'code') {
+                    if (!pairingRequested) {
+                        pairingRequested = true;
+                        currentSocket.requestPairingCode(pairing.phone).then(code => {
+                            if (!stopping && socket === currentSocket) showPairingCode(code);
+                        }).catch(() => {
+                            if (!stopping && socket === currentSocket) endSession('O WhatsApp não forneceu um código de pareamento.', true);
+                        });
+                    }
+                } else if (qrCount > 2) {
+                    endSession('Prazo de pareamento encerrado.', true);
+                } else {
+                    logger.event('system', 'pairing');
+                    qrcode.generate(update.qr, { small: true }, drawing => process.stdout.write(drawing));
+                }
             }
             if (update.connection === 'open') {
+                pairing = null;
+                qrCount = 0;
                 identities.learn([socket.user?.id,socket.user?.lid,state.creds.me?.id,state.creds.me?.lid]);
                 clearTimeout(stableTimer);
                 stableTimer = setTimeout(() => { attempts = 0; },120000);
@@ -336,12 +380,20 @@ async function start({store = new Store()} = {}) {
                 const reasonNode = Array.isArray(error?.data?.content) ? error.data.content.find(node => node?.tag) : null;
                 const reason = String(reasonNode?.tag || error?.data?.reason || error?.data?.attrs?.reason || 'nao-informado').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,60);
                 logger.event('warn', 'disconnected', `Conexão WhatsApp fechada: código ${code || 'desconhecido'}; motivo ${reason}.`, code);
-                if ([wa.DisconnectReason.loggedOut,wa.DisconnectReason.connectionReplaced,wa.DisconnectReason.forbidden,wa.DisconnectReason.multideviceMismatch,405,406,429].includes(code)) {
-                    halt('Login encerrado, conexão recusada ou restrita. Sessão preservada; não será solicitado outro QR automaticamente. Confira a conta no aplicativo oficial antes de reiniciar.');
-                    return;
+                const action = disconnectAction(code,wa.DisconnectReason,Boolean(pairing && qrCount));
+                if (action === 'restart') {
+                    pairing = null;
+                    qrCount = 0;
+                    logger.info('Finalizando pareamento; reconectando com a sessão salva.');
+                    reconnect(1000);
+                } else if (action === 'retry') {
+                    logger.info('Reconectando sem descartar o login salvo.');
+                    reconnect(retryDelay());
+                } else if (action === 'reset') {
+                    endSession('Falha na sessão ou no pareamento (código '+(code || 'desconhecido')+').', true);
+                } else {
+                    endSession('O WhatsApp limitou as conexões. Sessão preservada.');
                 }
-                logger.info(code === wa.DisconnectReason.restartRequired ? 'Finalizando pareamento; reconectando com a sessão salva.' : 'Reconectando sem descartar o login salvo.');
-                reconnect(code === wa.DisconnectReason.restartRequired ? 1000 : retryDelay());
             }
         });
         let lastProgressAt = 0;
@@ -500,21 +552,28 @@ async function start({store = new Store()} = {}) {
             }
         });
     }
-    const stop = async () => {
-        halt('Hikari Zap encerrada.');
+    const stop = (reason = 'Hikari Zap encerrada.') => stopPromise ||= (async () => {
+        halt(reason);
         try {
             await saveChain;
             await saveCreds();
             await flush();
         } catch (error) { logger.event('error','auth-save',error); }
-        finally { identities.flush(); releaseLock(); }
-    };
-    process.once('SIGINT',() => stop().finally(() => process.exit(0)));
-    process.once('SIGTERM',() => stop().finally(() => process.exit(0)));
+        finally {
+            process.removeListener('SIGINT',onSignal);
+            process.removeListener('SIGTERM',onSignal);
+            process.removeListener('exit',releaseLock);
+            process.removeListener('exit',flushIdentities);
+            try { identities.flush(); } finally { releaseLock(); }
+        }
+    })();
+    const onSignal = () => stop().finally(() => process.exit(0));
+    process.once('SIGINT',onSignal);
+    process.once('SIGTERM',onSignal);
     try { await connect(); } catch (error) {
         await stop();
         throw error;
     }
-    return {stop,router};
+    return {stop,router,finished};
 }
 module.exports = { start, normalizeIncoming, isRecentIncoming, releaseInitialBuffer, createSentMessageCache, createRecentMediaCache, chatJid };

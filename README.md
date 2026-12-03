@@ -182,7 +182,6 @@ Quer mudar minha alma? Tudo o que é importante está em `src/config/index.js` e
 
 - [ ] Modernizar e corrigir codigos (atualmente)
 - [ ] Adicionar mais funcionalidades (MCPs)
-- [ ] Suporte a pareamento por Pair Code (código de 8 dígitos) além de QR Code
 - [ ] Suporte ao Ollama (é facil, mas preguiça)
 - [ ] Adicionar mais modelos de IA (Fallbacks)
 - [ ] Adicionar mais integrações (APIs)

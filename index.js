@@ -28,7 +28,10 @@ if (require.main === module) {
         process.exitCode = 1;
     } else {
         logger.event('system', 'starting', 'Hikari Zap: configuração carregada; iniciando conexão.');
-        require('./src/whatsapp/client').start().catch(error => {
+        const {start} = require('./src/whatsapp/client');
+        const {runLogin} = require('./src/whatsapp/login');
+        const {resetLocalSession} = require('./src/whatsapp/authState');
+        runLogin({start,reset:()=>resetLocalSession(config.authDir,config.dataDir)}).catch(error => {
             logger.event('error', 'fatal', error);
             process.exit(1);
         });

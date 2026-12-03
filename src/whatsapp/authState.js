@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
+const {acquireSessionLock} = require('./runtime');
 
 async function openAuthState(directory, {initAuthCreds, BufferJSON, proto}) {
     let writeChain = Promise.resolve();
@@ -41,7 +42,15 @@ async function openAuthState(directory, {initAuthCreds, BufferJSON, proto}) {
         return result;
     }
 
-    const creds = await read('creds.json') || initAuthCreds();
+    let creds;
+    try {
+        creds = await read('creds.json');
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw invalidAuth();
+    }
+    if (creds !== null && (!creds?.noiseKey?.private || !creds?.signedIdentityKey?.private)) throw invalidAuth();
+    creds ||= initAuthCreds();
     return {
         state:{
             creds,
@@ -68,4 +77,32 @@ async function openAuthState(directory, {initAuthCreds, BufferJSON, proto}) {
         flush:()=>writeChain
     };
 }
-module.exports={openAuthState};
+function invalidAuth() {
+    return Object.assign(new Error('Sessão WhatsApp local inválida.'),{code:'WA_AUTH_INVALID'});
+}
+
+async function resetLocalSession(authDir, dataDir) {
+    const release = acquireSessionLock(authDir);
+    try {
+        // Pending messages belong to the previous linked device.
+        const inboxDir = path.join(dataDir,'pending-requests');
+        const pending = await fs.readdir(inboxDir,{withFileTypes:true}).catch(error => {
+            if (error.code === 'ENOENT') return [];
+            throw error;
+        });
+        for (const entry of pending) {
+            if (entry.isFile() && /^[a-f0-9]{64}\.(pending|sending|tmp)$/.test(entry.name)) {
+                await fs.unlink(path.join(inboxDir,entry.name));
+            }
+        }
+        for (const entry of await fs.readdir(authDir,{withFileTypes:true})) {
+            if (entry.isFile() && /^(?:creds|(?:pre-key|session|sender-key|app-state-sync-key|app-state-sync-version|lid-mapping|device-list|tctoken|identity-key)-.+)\.json(?:\.[a-f0-9-]+\.tmp)?$/.test(entry.name)) {
+                await fs.unlink(path.join(authDir,entry.name));
+            }
+        }
+    } finally {
+        release();
+    }
+}
+
+module.exports={openAuthState,resetLocalSession};

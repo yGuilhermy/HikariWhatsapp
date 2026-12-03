@@ -116,15 +116,17 @@ Ou diretamente pelo Node:
 node index.js
 ```
 
-### Processo de Conexão:
+### Parear pela primeira vez
 
-1. Na primeira execução, o terminal exibirá um **QR Code ASCII**.
-2. Abra o WhatsApp no celular, toque no menu de três pontos (ou Ajustes no iOS) e selecione **Aparelhos conectados**.
-3. Toque em **Conectar um aparelho** e aponte a câmera para o QR Code no terminal.
-4. O Baileys autenticará a sessão e criará a pasta de credenciais seguras `.whatsapp-auth/`.
-5. Assim que a conexão for confirmada, o log exibirá:
-   `[SYSTEM] Login confirmado. Hikari Zap conectada; chats privados e grupos.`
-6. Nas próximas inicializações, a conexão é restabelecida automaticamente em poucos segundos sem necessidade de novo QR Code.
+1. Escolha `1` para QR Code ou `2` para código de pareamento no terminal.
+2. No celular, abra **Aparelhos conectados → Conectar um aparelho**. Escaneie o QR ou escolha **Conectar com número de telefone**, informe o número com DDI e DDD no terminal e digite no celular o código que aparecer.
+3. Quando o login terminar, o terminal confirma a conexão. As próximas inicializações reutilizam a sessão salva.
+
+### Recuperar uma sessão inválida
+
+Quando o login falha de forma definitiva, a Hikari oferece invalidar a sessão local. Responda `s` para apagar as credenciais e voltar ao menu de pareamento, ou pressione Enter para preservar a sessão e encerrar o programa. O reset também descarta envios pendentes da sessão antiga e preserva o armazenamento da aplicação.
+
+Quedas transitórias usam a reconexão com as credenciais salvas. Em serviços sem terminal interativo, faça o primeiro pareamento ou a recuperação manualmente num terminal ou tmux. A invalidação local não remove restrições aplicadas à conta no aplicativo oficial.
 
 ---
 
