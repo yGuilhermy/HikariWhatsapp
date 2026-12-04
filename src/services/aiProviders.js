@@ -51,7 +51,7 @@ class ProviderPool {
         try {
             const saved=this.file?JSON.parse(fs.readFileSync(this.file,'utf8')):{};
             if(saved.version===1)for(const [id,state] of Object.entries(saved.entries||{})) {
-                if (id.startsWith('model:gemini:') && ['rate-limit','daily-quota'].includes(state?.kind)) continue;
+                if (id.startsWith('model:gemini:') && ['capacity','rate-limit','daily-quota'].includes(state?.kind)) continue;
                 if(state&&state.until>Date.now()&&state.until<=Date.now()+86400000&&typeof state.kind==='string')this.health.set(id,{until:state.until,kind:state.kind,failures:Number(state.failures)||1});
             }
         } catch(error) { if(error.code!=='ENOENT')logger.warn('Cache de disponibilidade IA ignorado; será reconstruído sem credenciais.'); }
@@ -111,8 +111,8 @@ class ProviderPool {
     }
     markFailure(provider,withTools,error) {
         const info=errorKind(error),ids=scopes(provider,withTools);
-        const pauseModel = info.kind === 'capacity' ||
-            (provider.family !== 'gemini' && ['rate-limit','daily-quota'].includes(info.kind));
+        const pauseModel = provider.family !== 'gemini' &&
+            ['capacity','rate-limit','daily-quota'].includes(info.kind);
         const scope=info.kind==='credential'?ids.credential:info.kind==='tool-support'?ids.tools:
             pauseModel?ids.model:ids.pair;
         const previous=this.health.get(scope),failures=Math.min(6,(previous?.failures||0)+1);

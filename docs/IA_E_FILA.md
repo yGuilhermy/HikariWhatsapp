@@ -4,7 +4,7 @@ A fila atende até duas conversas distintas simultaneamente, mantendo apenas um 
 
 O pool prioriza os candidatos Gemini, na ordem configurada. Depois considera os provedores habilitados em AI_PROVIDER_ORDER e, se habilitado, o modelo local. Chaves em pausa e candidatos indisponíveis são ignorados. A ordem define preferência de tentativa e continua sujeita ao orçamento da requisição.
 
-429 pausa o modelo antes de reavaliar sua cota; 5xx/503 introduzem espera progressiva por modelo; falhas de rede pausam o serviço; 401/403/402 pausam a credencial; 404 pausa a combinação de modelo e credencial; parâmetros de ferramentas incompatíveis não desativam o uso textual desse modelo. Retry-After e RetryInfo são respeitados. Não é criada cota, ativada cobrança nem removida restrição de projeto. As pausas são compartilhadas com visão e transcrição Gemini.
+No Gemini, 429 e falhas temporárias de capacidade (503 e outros 5xx) pausam apenas o par de chave e modelo que falhou. O pool continua com os pares disponíveis na ordem configurada, dentro do orçamento de tempo e tentativas. Nos demais provedores, cota e capacidade podem pausar o modelo. Falhas de rede e modelo indisponível pausam o par; falhas de autenticação pausam a credencial. A incompatibilidade com ferramentas não bloqueia o mesmo modelo para chat sem ferramentas. Retry-After e RetryInfo são respeitados, e as pausas do Gemini são compartilhadas com visão e transcrição Gemini.
 
 O estado operacional fica em src/data/zap/ai-health.json: contém somente identificadores de serviço/modelo, hash de credencial, classe da falha e prazo da pausa. Não contém chaves, prompts ou respostas. O log de cada tentativa informa provedor, modelo e orçamento, sem registrar a credencial.
 

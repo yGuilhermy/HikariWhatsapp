@@ -246,7 +246,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                 ? normalizeMediaUrl(/https?:\/\/|(?:instagram\.com|instagr\.am)\//i.test(rawText) ? rawText : message.quotedText || rawText)
                 : null;
             const requestedStickerTool = (stickerSource || stickerUrl) ? stickerTool : null;
-            const addressed = !message.isGroup || Boolean(cmd.name || requestedStickerTool || message.isBotMentioned || message.isReplyToBot || matchesBotName(rawText));
+            const addressed = !message.isGroup || Boolean(cmd.name || message.isBotMentioned || message.isReplyToBot || matchesBotName(rawText));
             if (!addressed) {
                 logger.zap(`Mensagem em grupo ignorada (não direcionada à Hikari) de "${message.senderName}": "${(message.text || '').slice(0, 80)}"`);
                 if (!queue.paused && message.text) recordUser(message.text);

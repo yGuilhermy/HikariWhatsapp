@@ -13,6 +13,7 @@ const events = {
     'initial-buffer-released': 'Fila inicial do WhatsApp liberada após o prazo de sincronização.',
     'send-rate-limit': 'O WhatsApp limitou os envios. A fila aguardará 60 segundos.',
     incoming: 'Mensagem recebida.',
+    'incoming-flow': 'Atividade no transporte de mensagens do WhatsApp.',
     outgoing: 'Resposta entregue ao socket local. Aguardando confirmação do WhatsApp.',
     'send-server-ack': 'Servidor WhatsApp confirmou o recebimento do envio.',
     'send-delivered': 'Entrega ao destinatário confirmada.',

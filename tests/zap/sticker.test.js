@@ -160,6 +160,9 @@ test('pedido natural cria figurinha da imagem citada sem visão externa nem resp
     const execute=createToolExecutor({sticker:async received=>{assert.equal(received,media);return Buffer.from('webp');}});
     const router=createRouter({store:new Store(directory),executeTool:execute,describe:async()=>assert.fail('Não deve depender de visão para criar figurinha')});
     await router.handle({id:'1',text:'faz essa figurinha aqui',chatId:'123@g.us',senderId:'5511999999999@s.whatsapp.net',isGroup:true,hasMedia:true,mediaType:'image',getMedia:async()=>media,send:async payload=>sent.push(payload)});
+    assert.equal(calls,0);
+    assert.deepEqual(sent,[]);
+    await router.handle({id:'2',text:'Hik, faz essa figurinha aqui',chatId:'123@g.us',senderId:'5511999999999@s.whatsapp.net',isGroup:true,hasMedia:true,mediaType:'image',getMedia:async()=>media,send:async payload=>sent.push(payload)});
     assert.equal(sent.length,2);
     assert.match(sent[0].text,/Pode demorar/);
     assert.ok(sent[1].sticker);

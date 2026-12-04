@@ -6,6 +6,7 @@ const {Store} = require('./store');
 const {Inbox} = require('./inbox');
 const {openAuthState} = require('./authState');
 const {disconnectAction} = require('./login');
+const {identityHistoryFilter,createIncomingMonitor,incomingKind} = require('./incoming');
 const {createRouter} = require('./router');
 const {logger} = require('../utils/logger');
 const {mediaError} = require('../services/mediaErrors');
@@ -241,7 +242,8 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
         await saveChain;
         if (stopping) return;
         socket = wa.default({...(webVersion.isLatest ? {version:webVersion.version} : {}),auth:state,logger:pino({level:'silent'}),markOnlineOnConnect:false,syncFullHistory:false,
-            shouldSyncHistoryMessage:() => false,defaultQueryTimeoutMs:45000,
+            shouldSyncHistoryMessage:identityHistoryFilter(wa.proto.HistorySync.HistorySyncType),
+            defaultQueryTimeoutMs:45000,
             getMessage:async key => sentMessages.get(key),
             patchMessageBeforeSending:message => {
                 delivery.getStore()?.();
@@ -249,6 +251,14 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
             }
         });
         const currentSocket = socket;
+        // Count transport and routing separately. No message data goes into this report.
+        const incoming = createIncomingMonitor(counts => {
+            const stage = Object.entries(counts).map(([kind,count])=>kind+'='+count).join(', ');
+            logger.event('zap','incoming-flow','Entrada WhatsApp: '+stage+'.');
+        });
+        currentSocket.ws.on('CB:message',() => incoming.count('frames'));
+        currentSocket.ws.on('CB:status',() => incoming.count('status'));
+
         const quotedRecovery = createQuotedMediaRecovery({
             request:key => currentSocket.requestPlaceholderResend(key),
             normalize:wa.normalizeMessageContent,
@@ -298,6 +308,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
         let pairingRequested = false;
         currentSocket.ev.on('connection.update',update => {
             if (update.connection === 'close') {
+                incoming.close();
                 typing.clear();
                 quotedRecovery.clear();
             }
@@ -400,11 +411,11 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
         function dispatch(raw,recovered = false) {
             if (stopping || socket !== currentSocket || !raw.key?.id) return;
             const requestId = inbox.key(raw);
-            if (processing.has(requestId) || (!recovered && inbox.pending.has(requestId))) return;
+            if (processing.has(requestId) || (!recovered && inbox.pending.has(requestId))) return 'duplicadas';
             const normalized = normalizeIncoming(raw,wa.normalizeMessageContent,{botJids:[socket.user?.id,socket.user?.lid,state.creds.me?.id,state.creds.me?.lid],sentMessageKeys,identities});
             if (!normalized) {
                 if (recovered) inbox.finish(requestId);
-                return;
+                return 'filtradas';
             }
             normalized.recovered = recovered;
             let persisted = recovered;
@@ -541,14 +552,26 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
                 } catch (error) { logger.error('Falha ao finalizar pedido na fila:',error); }
                 finally { processing.delete(requestId); }
             });
+            return 'aceitas';
         }
+        const ciphertext = wa.proto.WebMessageInfo.StubType.CIPHERTEXT;
         currentSocket.ev.on('messages.upsert',event => {
             if (stopping || socket !== currentSocket) return;
             for (const raw of event.messages) {
+                incoming.count('upsert');
                 const recoveredQuote = quotedRecovery.accept(raw);
                 if (event.requestId && recoveredQuote) continue;
-                if (!isRecentIncoming(event.type,raw)) continue;
-                try { dispatch(raw); } catch (error) { logger.error('Falha ao receber pedido:',error); }
+                const rejected = incomingKind(raw,ciphertext);
+                if (rejected) {
+                    incoming.count(rejected);
+                    continue;
+                }
+                if (!isRecentIncoming(event.type,raw)) {
+                    incoming.count('fora da janela');
+                    continue;
+                }
+                try { incoming.count(dispatch(raw) || 'filtradas'); }
+                catch (error) { logger.error('Falha ao receber pedido:',error); }
             }
         });
     }

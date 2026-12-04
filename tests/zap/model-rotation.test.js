@@ -130,3 +130,37 @@ test('Gemini nativo mantém os quatro modelos da mesma chave',async t=>{
     assert.equal(await pool.generateGemini({contents:[]}),'OK');
     assert.deepEqual(calls,[['fake-a','m1'],['fake-a','m2'],['fake-a','m3'],['fake-a','m4'],['fake-b','m1']]);
 });
+
+test('503 no Gemini continua pelos quatro modelos da chave seguinte', async t => {
+    const {pool}=fixture(t);
+    Object.assign(config,{geminiModels:['m1','m2','m3','m4'],geminiApiKeys:['fake-a','fake-b'],
+        llmMaxAttempts:8,llmMaxProviderAttempts:1});
+    const calls=[];
+    axios.post=async(_,body,options)=>{
+        calls.push([options.headers.Authorization,body.model]);
+        if(calls.length<8)throw Object.assign(Error('503'),{response:{status:503,headers:{'retry-after':'240'}}});
+        return ok();
+    };
+    assert.equal((await pool.complete(payload,undefined,accept)).content,'OK');
+    assert.deepEqual(calls,['fake-a','fake-b'].flatMap(key=>['m1','m2','m3','m4'].map(model=>['Bearer '+key,model])));
+    for(const [scope,state] of pool.health) {
+        assert.match(scope,/^pair:gemini:/);
+        assert.equal(state.kind,'capacity');
+        assert.ok(state.until-Date.now()>239000);
+    }
+});
+
+test('descarta a pausa global legada de capacidade do Gemini ao carregar o cache',async t=>{
+    const {dir}=fixture(t);
+    const file=path.join(dir,'legacy.json');
+    config.geminiModels=['first','second'];
+    const origin=new URL(config.geminiUrl).origin;
+    fs.writeFileSync(file,JSON.stringify({version:1,entries:{
+        ['model:gemini:'+origin+':first']:{until:Date.now()+240000,kind:'capacity',failures:3}
+    }}));
+    const pool=new ProviderPool({file});t.after(()=>pool.close());
+    const calls=[];
+    axios.post=async(_,body)=>{calls.push(body.model);return ok();};
+    assert.equal((await pool.complete(payload,undefined,accept)).content,'OK');
+    assert.deepEqual(calls,['first']);
+});
