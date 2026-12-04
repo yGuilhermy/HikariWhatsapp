@@ -14,6 +14,7 @@ if (require.main === module) {
     const startedBySupervisor = Boolean(process.env.INVOCATION_ID) || process.env.HIKARI_TMUX_SUPERVISOR === '1';
     prepareEnvironment();
     const {logger} = require('./src/utils/logger');
+    process.on('uncaughtExceptionMonitor', error=>logger.event('error','fatal',error));
     const config = require('./src/config');
     const {validateConfiguration} = require('./src/config/validate');
     const report = validateConfiguration(config);

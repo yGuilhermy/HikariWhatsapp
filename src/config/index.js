@@ -32,6 +32,7 @@ config.ownerNumbers=[...new Set((process.env.WHATSAPP_OWNER_NUMBERS||'').split('
 config.visionEnabled=process.env.WHATSAPP_VISION_ENABLED !== 'false';
 config.soundStickersEnabled=process.env.WHATSAPP_SOUND_STICKERS==='true';
 config.notifyOwnerOnConnect=process.env.WHATSAPP_NOTIFY_OWNER==='true';
+config.notifyOwnerErrors=process.env.WHATSAPP_NOTIFY_OWNER_ERRORS !== 'false';
 config.maxMediaBytes=Number(process.env.WHATSAPP_MAX_MEDIA_MB||16)*1048576;
 config.llmTimeout=Number(process.env.LLM_TIMEOUT_MS||30000);
 const list=value=>[...new Set(String(value||'').split(',').map(x=>x.trim()).filter(Boolean))];

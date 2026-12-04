@@ -557,7 +557,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                 if (error.code === 'QUEUE_FULL' || error.code === 'SEND_QUEUE_FULL') {
                     return signalBackpressure(message);
                 }
-                logger.error('Pedido falhou: ' + error.message, error);
+                logger.event('error','request-failure',error);
                 if (error.silent) return;
                 if (mediaAttempted && error.code !== 'QUEUE_PAUSED') {
                     const detail = error.publicMessage || (error.code?.startsWith('QUEUE_') ? error.message : 'Não consegui entregar a mídia. Tente novamente.');

@@ -8,7 +8,8 @@ const {openAuthState} = require('./authState');
 const {disconnectAction} = require('./login');
 const {identityHistoryFilter,createIncomingMonitor,incomingKind} = require('./incoming');
 const {createRouter} = require('./router');
-const {logger} = require('../utils/logger');
+const {logger,errorReporter} = require('../utils/logger');
+const {formatOwnerAlert} = require('../utils/errorReporter');
 const {mediaError} = require('../services/mediaErrors');
 const {createQuotedMediaRecovery,isViewOnce} = require('./mediaRecovery');
 const {acquireSessionLock,createSendLimiter,withSendDeadline,createTypingIndicator} = require('./runtime');
@@ -146,6 +147,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
     } catch (error) {
         releaseLock();
         process.removeListener('exit',releaseLock);
+        if (error.code === 'WA_AUTH_INVALID') logger.event('error','session-invalid',error);
         throw error;
     }
     const {state,saveCreds,flush} = auth;
@@ -158,7 +160,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
         else logger.warn('Pedido persistido vencido ou inválido descartado.');
     });
     const processing = new Set();
-    let replayTimer, initialBufferTimer;
+    let replayTimer, initialBufferTimer, detachErrorNotifier;
     const identities = new IdentityMap(path.join(config.dataDir,'identities.json'));
     const flushIdentities = () => identities.flush();
     process.once('exit',flushIdentities);
@@ -176,6 +178,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
     function halt(reason) {
         if (stopping) return;
         stopping = true;
+        detachErrorNotifier?.();
         clearTimeout(timer);
         clearTimeout(stableTimer);
         clearInterval(replayTimer);
@@ -191,16 +194,16 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
         ? require('./soundSticker').createSoundStickerSender(wa)
         : null;
     const delivery = new AsyncLocalStorage();
-    const sendWithRecovery = (current, send, timeoutMs) => withSendDeadline(send,timeoutMs,error => {
-        if (stopping || socket !== current) return;
+    const sendWithRecovery = (current, send, timeoutMs, reportOnly) => withSendDeadline(send,timeoutMs,error => {
+        if (reportOnly || stopping || socket !== current) return;
         logger.warn('Tempo limite no transporte do WhatsApp. Reconectando com a sessão salva; envio incerto não será repetido.');
         current.end(error);
     });
     const sendLimited = createSendLimiter({
-        send:(current,jid,payload,{beforeSend,...options}) => sendWithRecovery(current,
+        send:(current,jid,payload,{beforeSend,reportOnly,...options}) => sendWithRecovery(current,
             () => delivery.run(beforeSend, () => payload.stickerAudio && sendSoundSticker
                 ? sendSoundSticker(current,jid,payload,options,() => !stopping && socket === current)
-                : current.sendMessage(jid,payload,options)), options.mediaUploadTimeoutMs ? 90000 : 45000).then(sent => {
+                : current.sendMessage(jid,payload,options)), reportOnly ? 10000 : options.mediaUploadTimeoutMs ? 90000 : 45000,reportOnly).then(sent => {
                 sentMessages.remember(sent);
                 return sent;
             }),
@@ -232,8 +235,8 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
         attempts++;
         clearTimeout(timer);
         logger.info(`Reconexão ${attempts} agendada em ${Math.ceil(delay/1000)} segundos.`);
-        timer = setTimeout(() => connect().catch(() => {
-            logger.error('Falha ao reconectar usando a sessão salva.');
+        timer = setTimeout(() => connect().catch(error => {
+            logger.event('error','reconnect-failure',error);
             if (!stopping) reconnect(retryDelay());
         }),delay);
     }
@@ -303,11 +306,12 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
         currentSocket.ev.on('creds.update',() => {
             if (stopping || socket !== currentSocket) return;
             const persist = saveCreds;
-            saveChain = saveChain.then(persist).catch(() => logger.error('Falha ao salvar sessão WhatsApp.'));
+            saveChain = saveChain.then(persist).catch(error => logger.event('error','auth-save',error));
         });
         let pairingRequested = false;
         currentSocket.ev.on('connection.update',update => {
             if (update.connection === 'close') {
+                if (socket === currentSocket) detachErrorNotifier?.();
                 incoming.close();
                 typing.clear();
                 quotedRecovery.clear();
@@ -325,8 +329,10 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
                         pairingRequested = true;
                         currentSocket.requestPairingCode(pairing.phone).then(code => {
                             if (!stopping && socket === currentSocket) showPairingCode(code);
-                        }).catch(() => {
-                            if (!stopping && socket === currentSocket) endSession('O WhatsApp não forneceu um código de pareamento.', true);
+                        }).catch(error => {
+                            if (stopping || socket !== currentSocket) return;
+                            logger.event('error','pairing-failure',error);
+                            endSession('O WhatsApp não forneceu um código de pareamento.', true);
                         });
                     }
                 } else if (qrCount > 2) {
@@ -343,6 +349,15 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
                 clearTimeout(stableTimer);
                 stableTimer = setTimeout(() => { attempts = 0; },120000);
                 logger.event('system', 'online', 'Login confirmado. Hikari Zap conectada; chats privados e grupos.');
+                const owner = config.ownerNumbers[0];
+                const recipient = owner ? owner+'@s.whatsapp.net' : config.ownerJids[0];
+                if (config.notifyOwnerErrors && recipient) {
+                    detachErrorNotifier?.();
+                    detachErrorNotifier = errorReporter.setNotifier(record=>sendLimited(
+                        currentSocket,recipient,{text:formatOwnerAlert(record)},{reportOnly:true},
+                        AbortSignal.timeout(12000),'notice'
+                    ));
+                }
                 clearTimeout(initialBufferTimer);
                 initialBufferTimer = setTimeout(() => {
                     releaseInitialBuffer(currentSocket.ev,
@@ -371,7 +386,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
                         for (const [id,record] of inbox.recovered(id=>processing.has(id))) {
                             if (router.canRecover(record)) dispatch(record.raw,true);
                         }
-                    } catch (error) { logger.error('Falha ao recuperar a fila:',error); }
+                    } catch (error) { logger.event('error','queue-recovery',error); }
                 };
                 clearInterval(replayTimer);
                 replayTimer = setInterval(recover,2000);
@@ -379,7 +394,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
             }
             if (update.connection === 'close') {
                 const persist = saveCreds;
-                saveChain = saveChain.then(persist).catch(() => logger.error('Falha ao salvar sessão WhatsApp.'));
+                saveChain = saveChain.then(persist).catch(error => logger.event('error','auth-save',error));
                 socket = null;
                 router.cancelPending();
                 clearTimeout(initialBufferTimer);
@@ -401,6 +416,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
                     logger.info('Reconectando sem descartar o login salvo.');
                     reconnect(retryDelay());
                 } else if (action === 'reset') {
+                    logger.event('error','session-invalid',error,code);
                     endSession('Falha na sessão ou no pareamento (código '+(code || 'desconhecido')+').', true);
                 } else {
                     endSession('O WhatsApp limitou as conexões. Sessão preservada.');
@@ -545,11 +561,11 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
             let defer = false;
             void router.handle(normalized).catch(error => {
                 defer = recovered && ['QUEUE_FULL','QUEUE_PAUSED'].includes(error.code);
-                if (!defer) logger.error('Falha ao processar mensagem WhatsApp:',error);
+                if (!defer) logger.event('error','request-failure',error);
             }).finally(() => {
                 try {
                     if (persisted && !defer && (attemptedSend || (!stopping && socket === currentSocket))) inbox.finish(requestId);
-                } catch (error) { logger.error('Falha ao finalizar pedido na fila:',error); }
+                } catch (error) { logger.event('error','queue-finalize',error); }
                 finally { processing.delete(requestId); }
             });
             return 'aceitas';
@@ -571,7 +587,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
                     continue;
                 }
                 try { incoming.count(dispatch(raw) || 'filtradas'); }
-                catch (error) { logger.error('Falha ao receber pedido:',error); }
+                catch (error) { logger.event('error','receive-failure',error); }
             }
         });
     }

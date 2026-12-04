@@ -1,7 +1,13 @@
 const path = require('node:path');
 const { render, hookConsole, redact } = require('./logPolicy');
+const {createErrorReporter} = require('./errorReporter');
 
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+const root = path.resolve(__dirname,'../..');
+require('dotenv').config({path:path.join(root,'.env')});
+const errorReporter = createErrorReporter({
+    root,directory:path.resolve(root,process.env.ERROR_LOG_DIR?.trim() || 'logs'),
+    onFailure:kind => emit('WARN','WARN',[],kind === 'file' ? 'error-log-write-failed' : 'error-notify-failed')
+});
 
 const categories = {
     system: 'SYSTEM', zap: 'ZAP', command: 'COMMAND', ai: 'AI/LLM',
@@ -11,6 +17,7 @@ const categories = {
 };
 
 function emit(category, severity, args, event, status) {
+    if (severity === 'ERROR') errorReporter.capture({category,event,args,status});
     const entry = render(category, severity, args, event, status);
     if (!entry) return;
     const stream = severity === 'ERROR' || severity === 'WARN' ? process.stderr : process.stdout;
@@ -31,4 +38,4 @@ hookConsole((severity, args) => {
     emit('CONSOLE', severity, args);
 });
 
-module.exports = { logger, sanitize: redact, sanitizePaths: redact, flush: async () => {} };
+module.exports = { logger, errorReporter, sanitize: redact, sanitizePaths: redact, flush: async () => {} };

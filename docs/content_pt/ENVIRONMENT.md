@@ -39,6 +39,8 @@ Este documento descreve todas as variáveis suportadas pelo arquivo `.env` da Hi
 | Variável | Padrão | Descrição |
 | :--- | :--- | :--- |
 | `LOG_EFFORT` | `1` | `0` essencial, `1` operações sem dados da conversa, `2` diagnóstico detalhado. A aplicação escreve no terminal. |
+| `ERROR_LOG_DIR` | `logs` | Diretório dos erros sanitizados. O arquivo atual é `log-err-00.log`, com até quatro arquivos anteriores de 1 MiB cada. |
+| `WHATSAPP_NOTIFY_OWNER_ERRORS` | `true` | Envia um resumo na DM do primeiro número configurado em `WHATSAPP_OWNER_NUMBERS` ou do primeiro JID em `WHATSAPP_OWNER_JIDS`. Use `false` para desativar os avisos. |
 
 ---
 

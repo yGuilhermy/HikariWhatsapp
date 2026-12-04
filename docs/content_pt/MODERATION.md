@@ -28,6 +28,10 @@ A segurança da instância começa pelo não armazenamento de informações pess
 
 A HikariZap escreve os logs no terminal. Configure `LOG_EFFORT=0` para eventos essenciais, `1` para operações sem dados das conversas, ou `2` durante um diagnóstico. O nível 2 pode exibir mensagens, identificadores e argumentos. Chaves conhecidas são mascaradas. O QR de pareamento continua disponível no terminal em todos os níveis e deve ficar privado.
 
+O arquivo `logs/log-err-00.log` recebe apenas eventos de erro em JSON, com horário, identificador, operação, motivo e ponto do código quando disponível. O registro local funciona em qualquer nível de terminal, conserva até cinco arquivos de 1 MiB e omite mensagens, IDs de chats e credenciais.
+
+Os avisos em DM usam o mesmo identificador e são limitados a um por minuto, quando o proprietário está configurado e a conexão está disponível. Erros de inicialização e falhas de transporte continuam registrados localmente. Configure o diretório com `ERROR_LOG_DIR` e os avisos com `WHATSAPP_NOTIFY_OWNER_ERRORS`.
+
 Um supervisor pode conservar a saída do processo conforme sua própria configuração. O histórico funcional em `state.json` continua controlado por `SAVE_HISTORY`.
 
 ---
