@@ -3,26 +3,24 @@ const config = require('../config');
 const {logger} = require('../utils/logger');
 const tools = require('../data/mcp_tools.json');
 const {getPool} = require('../services/aiProviders');
+const {renderPublicCommands} = require('../whatsapp/publicCommands');
+const {stripPrivateReasoning} = require('./privateReasoning');
 
 function stripThinking(text, {keepToolCode = false} = {}) {
-    if (typeof text !== 'string') return '';
-    let clean = text
-        .replace(/<(think|thinking|analysis|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-        .replace(/<(?:think|thinking|analysis|reasoning)\b[^>]*>[\s\S]*$/gi, '')
-        .replace(/^[\s\S]*?<\/(?:think|thinking|analysis|reasoning)\s*>/gi, '')
-        .replace(/```(?:thinking|analysis|reasoning|think)\b[^\n]*\n[\s\S]*?(?:```|$)/gi, '');
-    // Some providers put their private channel in content, without XML tags.
-    const channel = clean.match(/\[start\]assistant\[channel\]analysis[\s\S]*?(?:\[message\]|$)|<\|(?:im_start|start)\|>assistant(?:<\|channel\|>|\s+)analysis(?:<\|message\|>|\s*)/i);
-    if (channel) {
-        const tail = clean.slice(channel.index);
-        const final = tail.match(/(?:\[start\]assistant\[channel\]final\[message\]|<\|(?:im_start|start)\|>assistant(?:<\|channel\|>|\s+)final<\|message\|>)([\s\S]*)/i);
-        clean = clean.slice(0,channel.index) + (final ? final[1].replace(/(?:\[end\]|<\|im_end\|>|<\|end\|>)/g,'') : '');
-    }
-    const thinking = /^(?:\s*(?:#{1,6}\s*|>\s*)?(?:\*{1,2}|__)?(?:thinking|analysis|reasoning|internal monologue|chain of thought|pensamento(?: interno)?|racioc[ií]nio(?: interno)?|an[aá]lise interna)(?:\*{1,2}|__)?\s*(?::|\n|$))/im.exec(clean);
-    if (thinking) {
-        const tail = clean.slice(thinking.index);
-        const final = /^(?:\s*(?:#{1,6}\s*)?(?:\*{1,2}|__)?(?:final answer|final response|resposta final)(?:\*{1,2}|__)?\s*:\s*(?:\*{1,2})?\s*)([\s\S]*)/im.exec(tail);
-        clean = clean.slice(0,thinking.index) + (final ? final[1] : '');
+    let clean = stripPrivateReasoning(text);
+    const fenced = /^\x60{3}(?:json)?\s*([\s\S]+?)\s*\x60{3}$/i.exec(clean);
+    const envelope = fenced?.[1] || clean;
+    if (envelope.startsWith('{') && envelope.endsWith('}')) {
+        try {
+            const parsed = JSON.parse(envelope);
+            const privateFields = ['thought','thought_trace','thinking','analysis','reasoning','reasoning_content'];
+            if (parsed && Object.keys(parsed).some(key => privateFields.includes(key.toLowerCase()))) {
+                const hasCall = parsed.tool || parsed.name || parsed.function ||
+                    Array.isArray(parsed.tools) || Array.isArray(parsed.multi_tools);
+                if (hasCall) return keepToolCode ? clean : '';
+                clean = stripPrivateReasoning(parsed.response ?? parsed.reply ?? parsed.content ?? parsed.text ?? parsed.answer ?? parsed.resposta);
+            }
+        } catch (_) {}
     }
     // Keep compatibility calls only for the internal tool parser, after removing
     // reasoning. They are still removed from all user-facing output.
@@ -126,26 +124,14 @@ function extractPseudoToolCalls(content, availableTools) {
 }
 
 async function completion(messages, signal, toolOption = true) {
-    const prefix = config.prefix || '>';
-    const extras = [];
-    if (config.soundStickersEnabled) extras.push('criar figurinhas com até 10 segundos do áudio de um vídeo');
-    if (config.visionEnabled) extras.push('descrever imagens e ler texto visual');
-    if (config.capabilities?.voice) extras.push('responder em nota de voz');
-    if (config.capabilities?.transcription) extras.push('transcrever notas de voz');
-    if (config.capabilities?.download) extras.push('baixar áudio e vídeo por link');
-    if (config.capabilities?.deezer) extras.push('buscar músicas no Deezer');
-    const commandGuide = `Guia público de uso da Hikari. Use estas informações para explicar suas próprias funções de forma breve e natural, citando apenas os comandos relevantes.
-Se alguém perguntar o que você é capaz de fazer, responda em primeira pessoa, em português informal e natural, com alguns exemplos do que a pessoa pode pedir. Você pode conversar, pesquisar na web, consultar jogos na Steam, converter moedas, criar e reverter figurinhas, gerar imagens e tentar identificar a origem de anime por uma imagem. Outras funções habilitadas nesta instância: ${extras.join('; ') || 'nenhuma adicional confirmada'}. Escolha exemplos úteis em vez de recitar o menu. Se a pessoa quiser a lista completa, indique ${prefix}ajuda. Uma pergunta sobre suas capacidades não é um pedido de execução. Ao explicar capacidades ou responder a qualquer assunto comum, não acrescente créditos, nome do criador, link institucional ou assinatura. Use o nome do criador apenas em perguntas sobre autoria e o endereço do site apenas quando pedirem o site ou onde conhecer o projeto. Links de fontes ou mídias que o usuário pediu podem aparecer normalmente. As informações de rodapé do menu são só referência para perguntas sobre o projeto.
-Quando o usuário perguntar COMO usar uma função (por exemplo, "como que baixa jogo torrent?"), explique o procedimento; não inicie buscas, downloads ou outras ações só porque a pergunta menciona uma ferramenta. Execute quando ele pedir a ação, como "busca o torrent de Elden Ring".
-Torrent: ${prefix}torrent <nome do jogo> (ou ${prefix}buscar_jogo <nome>) inicia uma busca e mostra até 5 resultados. Outro nome inicia outra pesquisa. Depois use ${prefix}torrent <número> ou responda diretamente à lista só com o número. Ao responder a uma lista específica, vale aquela pesquisa; sem resposta direta, vale a última pesquisa da pessoa naquela conversa, por até 10 minutos. Sem pesquisa válida, peça uma nova busca. Também pode pedir a busca em linguagem natural e depois escolher o número. O bot envia apenas o .torrent; se indisponível, envia o magnet em .txt, não baixa nem instala o jogo. O usuário abre esse arquivo em um cliente torrent.
-Figurinhas: ${prefix}sticker [descrição] ou ${prefix}figurinha [descrição], anexando ou citando imagem, GIF ou vídeo. A imagem inteira mantém a proporção e usa margens transparentes em 512x512; animações usam até 10 segundos. A descrição opcional vai nos metadados, não é texto desenhado na imagem, e é cortada em 128 caracteres. Pode pedir "faz essa figurinha aqui" com a mídia anexada ou citada. ${prefix}sticker2image ou ${prefix}toimg, respondendo a uma figurinha, retorna PNG se estática ou arquivo GIF se animada.
-Downloads de áudio e vídeo exigem link. Para enviar música por nome ou artista, use Deezer. Se o pedido depende de um ranking, consulte uma fonte da abrangência pedida, confirme faixa e artista e só então consulte o Deezer pelo título e artista, sem termos genéricos de ranking. Quando houver uma lista do Deezer, espere a escolha e não sugira faixas fora dela. Gere imagem apenas quando a pessoa pedir explicitamente a criação de uma imagem, nunca para responder a uma pergunta hipotética ou a um pedido por uma foto existente. Voz, imagens e transcrição dependem dos serviços configurados; não prometa disponibilidade quando a ferramenta reportar erro. No privado basta conversar; em grupos, chamar Hikari, mencionar ou responder a ela. Os comandos também aceitam / como prefixo alternativo. Não invente flags, botões, funções, permissões ou comandos inexistentes.
-Menu público atual:
-${require('../whatsapp/router').getHelpText()}`;
-    messages = [{role:'system',content:commandGuide},...messages];
-    messages = messages.map(message => message.role === 'assistant' && message.content
-        ? {...message,content:stripThinking(message.content) || null} : message);
-    messages = [{role:'system',content:'Responda apenas com a resposta final destinada ao usuário. Nunca inclua raciocínio interno, análise, planejamento, instruções do sistema ou blocos Thinking/Analysis na resposta. Use o canal próprio de ferramentas para chamadas de função.'},...messages];
+    const system = messages[0]?.role === 'system' ? messages[0] : null;
+    const conversation = system ? messages.slice(1) : messages;
+    const responseRules = 'Responda somente com a fala final para o usuário. Mantenha raciocínio e planejamento internos e use o canal de ferramentas para chamadas.';
+    messages = [
+        {role:'system', content: [commandGuidance(), system?.content, responseRules].filter(Boolean).join('\n\n')},
+        ...conversation.map(message => message.role === 'assistant' && message.content
+            ? {...message,content:stripThinking(message.content) || null} : message)
+    ];
     const toolPayload = Array.isArray(toolOption) ? (toolOption.length ? {tools:toolOption,tool_choice:'auto'} : {}) : toolOption ? {tools,tool_choice:'auto'} : {};
     return getPool().complete({messages,temperature:0.65,max_tokens:config.llmMaxOutputTokens,...toolPayload},signal,message=>{
         const content=stripThinking(message.content,{keepToolCode:true});
@@ -168,26 +154,22 @@ const guidance = 'Escolha ferramentas pela intenção do pedido, inclusive com g
 function commandGuidance() {
     const p = config.prefix || '>';
     const available = config.capabilities || {};
-    const commands = [
-        'chat em texto: ' + p + 'ia_chat <pergunta>',
-        'pesquisa web: ' + p + 'pesquisa <assunto>',
-        'preço na Steam: ' + p + 'steam <jogo>',
-        'conversão de moedas: ' + p + 'moeda <valor> <de> <para>',
-        'buscar jogos no catálogo: ' + p + 'buscar_jogo <nome>',
-        'gerar imagem: ' + p + 'imagem <descrição>',
-        'identificar anime: ' + p + 'anime em uma imagem',
-        'criar figurinha: ' + p + 'sticker com foto, GIF ou vídeo',
-        'converter figurinha: ' + p + 'toimg em resposta à figurinha',
-        'reenviar mensagem ou mídia disponível: ' + p + 'view em resposta à mensagem',
-    ];
-    if (available.download) commands.push('baixar vídeo ou extrair áudio: ' + p + 'baixar_video <link> ou ' + p + 'baixar_audio <link>');
-    if (available.deezer) commands.push('buscar música no Deezer: ' + p + 'musica <nome e artista>');
-    if (available.voice) commands.push('responder em voz: ' + p + 'audio <pergunta>; ler texto em voz alta: ' + p + 'falar <texto>');
-    if (available.transcription) commands.push('transcrever áudio: ' + p + 'transcrever com áudio anexado ou citado');
-    if (config.soundStickersEnabled) commands.push('figurinha com som: ' + p + 'sticker_som com vídeo com áudio');
-    if (config.visionEnabled) commands.push('analisar imagens: anexe ou cite a imagem e pergunte no chat');
-    return '\n[Capacidades e comandos] Se perguntarem apenas se você faz algo ou como usar um recurso, responda brevemente se está disponível e indique o comando correspondente, com os argumentos ou o tipo de anexo necessário. Reserve as ferramentas para pedidos de execução. Use apenas comandos reais e explique quando um recurso não estiver disponível. Comandos públicos nesta instância: '
-        + commands.join('; ') + '. Para ver a lista completa, use ' + p + 'ajuda.';
+    return [
+        '[Capacidades e comandos]',
+        'Estas são suas funções reais no WhatsApp. Se pedirem o que você faz ou a lista de recursos, indique ' + p + 'ajuda logo no começo da resposta, seguido de poucos exemplos em primeira pessoa. Use o site somente para perguntas sobre o projeto ou o endereço. Para uma dúvida específica, comece pelo comando aplicável e explique em uma frase como pedir no chat, se for possível.',
+        'Interprete a mensagem inteira e o contexto imediato. Se a pessoa só estiver perguntando se você faz algo ou como usar um recurso, diga como fazer, com exemplos e o comando público relevante. Reserve as ferramentas para pedidos de execução. Uma pergunta educada com ação e alvo já definidos pode ser um pedido: "consegue fazer uma figurinha com esse vídeo pra mim?" pede uma figurinha. "Como que eu faço uma figurinha?" pede instruções, mesmo com um vídeo anexado.',
+        'Exemplo de orientação: “Como baixo um TikTok?” → “Usa ' + p + 'baixar_video seguido do link. Se preferir, me manda o link e pede o vídeo aqui.” Trate isso como explicação, sem executar a ferramenta nem inventar um link.',
+        'Quando houver as duas opções, explique que a pessoa pode pedir naturalmente e cite o comando como atalho direto, que dispensa interpretação da IA. Use só a grafia e os argumentos reais desta edição, com o prefixo mostrado abaixo ou / como alternativa. Se faltar mídia, link ou outro dado indispensável, peça só o que falta. Se um recurso estiver indisponível, diga isso sem prometer sucesso.',
+        'No privado é só conversar. Em grupos, chame a Hikari pelo nome ou apelido, marque a conta ou responda a uma mensagem dela. Cite o criador apenas se perguntarem sobre autoria e o site apenas se pedirem o endereço ou onde conhecer o projeto. Fontes e mídias pedidas podem ter links.',
+        ...renderPublicCommands({forPrompt:true}),
+        'Figurinhas: no modo padrão preservo a proporção em 512 × 512, com margem transparente quando necessário. ' + p + 'sticker_crop recorta pelo centro; ' + p + 'sticker_fill estica para preencher o quadrado. O nome é opcional e vai nos metadados, até 128 caracteres. Na figurinha animada, uso até 10 segundos.',
+        config.soundStickersEnabled && 'Para figurinha com som, use ' + p + 'sticker_som, ' + p + 'sticker_som_crop ou ' + p + 'sticker_som_fill com vídeo que tenha áudio. Em pedidos naturais, respeite som e enquadramento solicitados. Se pedirem som de um arquivo sem áudio, explique o que precisam enviar.',
+        available.download && 'Para baixar por link, a pessoa pode enviar um link de vídeo nas plataformas listadas e pedir o vídeo ou só o áudio. Para converter um vídeo de link compatível em figurinha, a pessoa pode pedir a figurinha no próprio chat. Links privados ou indisponíveis podem falhar.',
+        available.deezer && 'Para procurar música por nome ou artista, use Deezer. Se o pedido depender de um ranking, primeiro consulte uma fonte da abrangência pedida e confirme faixa e artista. Ao consultar o Deezer, use título e artista. Depois de mostrar as opções, aguarde a escolha e não sugira faixas de fora da lista.',
+        'Na busca de jogos por torrent, após a lista use ' + p + 'torrent <número> ou responda à lista só com o número. Sem responder a uma lista específica, a escolha usa a última busca da pessoa na conversa, válida por 10 minutos. Envie apenas o .torrent ou o magnet em .txt para abrir em um cliente torrent.',
+        config.visionEnabled && 'Para analisar imagens: anexe ou cite a imagem e pergunte no chat.',
+        'Gere imagem só quando a pessoa pedir explicitamente que você crie uma. Uma pergunta hipotética ou um pedido de foto existente não autoriza geração.',
+    ].filter(Boolean).join('\n');
 }
 
 function isActionPromise(text) {
@@ -234,22 +216,19 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
     for (const flag of ['mediaSent','audioSent','toolReplySent']) {
         Object.defineProperty(toolContext, flag,{get:()=>ctx[flag],set:value=>{ctx[flag]=value;}});
     }
-    const stickerSourceType = ctx.stickerUrl ? 'video' : ctx.mediaType;
-    const stickerTool = ctx.requestedStickerTool;
+    const stickerSourceType = ctx.stickerUrl && config.capabilities?.download !== false ? 'video' : ctx.mediaType;
+    const canDownload = config.capabilities?.download !== false;
     const activeTools = tools.filter(({function: {name}}) =>
+        (!['download_audio','download_video'].includes(name) || canDownload) &&
+        (name !== 'search_and_download_music' || config.capabilities?.deezer !== false) &&
         (name !== 'send_voice_note' || ctx.wantsAudio) &&
-        (name !== 'generate_image' || (!stickerTool && explicitlyRequestsImage(sourceRequest))) &&
-        (name !== 'download_video' || !stickerTool) &&
-        (name !== 'create_sticker' || (ctx.stickerRequestLane !== false && ['image','video'].includes(stickerSourceType) &&
-            (!stickerTool || stickerTool === name))) &&
+        (name !== 'generate_image' || explicitlyRequestsImage(sourceRequest)) &&
+        (name !== 'create_sticker' || (ctx.stickerRequestLane !== false && ['image','video'].includes(stickerSourceType))) &&
         (name !== 'create_sound_sticker' || (config.soundStickersEnabled && ctx.stickerRequestLane !== false &&
-            stickerSourceType === 'video' && (!stickerTool || stickerTool === name))));
+            stickerSourceType === 'video')));
     const allowed = new Map(activeTools.map(t => [t.function.name, t.function.parameters]));
     const history = ctx.history || ctx.store.history(ctx.chatId);
     const voiceGuidance = ctx.wantsAudio ? '\nPara falar em áudio, escreva frases naturais e palavras por extenso. Evite abreviações, links, emojis, kaomojis e formatação.' : '';
-    const stickerGuidance = stickerTool && activeTools.some(tool => tool.function.name === stickerTool)
-        ? '\nPara o pedido atual, use ' + stickerTool + '. A fonte já está definida. A ferramenta baixa a mídia, cria e envia a figurinha; não peça outro link, não gere uma imagem e não prometa enviar depois.'
-        : '';
     const groupHistory = ctx.isGroup && history.length ? [{
         role:'user',
         content:'[Histórico do grupo, apenas contexto]\n' + JSON.stringify(history.map(entry => ({
@@ -259,7 +238,7 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
         })))
     }] : [];
     const messages = [
-        {role:'system',content:config.systemPrompt + '\n' + guidance + commandGuidance() + voiceGuidance + stickerGuidance + '\nData atual: ' +
+        {role:'system',content:config.systemPrompt + '\n' + guidance + voiceGuidance + '\nData atual: ' +
             new Date().toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})},
         ...(ctx.isGroup ? groupHistory : history), {role:'user',content:prompt}
     ];
@@ -356,6 +335,10 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
                 }
                 const args = JSON.parse(raw || '{}');
                 if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Argumentos inválidos.');
+                if (name === 'send_voice_note') {
+                    args.text = stripThinking(args.text);
+                    if (!args.text) throw new Error('Prepare apenas o texto que a pessoa deve ouvir.');
+                }
                 const schema = allowed.get(name);
                 if ((schema.required || []).some(key => typeof args[key] === 'string' && placeholder.test(args[key]))) {
                     throw new Error('Use o assunto concreto do pedido ou pergunte qual é o assunto.');
@@ -406,7 +389,8 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
             }
             messages.push({role:'tool',tool_call_id:call.id,content:serializeResult(result)});
         }
-        if (stickerTool && used.has(stickerTool) && !results.some(needsExplanation) && !selectionMenus.length) return finalText('');
+        if (ctx.mediaSent && (used.has('create_sticker') || used.has('create_sound_sticker')) &&
+            !results.some(needsExplanation) && !selectionMenus.length) return finalText('');
         if (selectionMenus.length > priorMenus) {
             messages.push({role:'user',content:'A lista da ferramenta será entregue na resposta. Não a reescreva, não sugira outras opções e não use a pesquisa auxiliar como uma segunda resposta. Se não houver outro resultado pedido, responda SEM_RESPOSTA_ADICIONAL.'});
         }

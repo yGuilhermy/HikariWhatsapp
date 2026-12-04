@@ -1,3 +1,4 @@
+const {stripPrivateReasoning} = require('../handlers/privateReasoning');
 const fs = require('node:fs');
 const path = require('node:path');
 const config = require('../config');
@@ -83,7 +84,7 @@ function createToolExecutor(overrides = {}) {
             if (ctx.stickerUrl && config.capabilities?.download === false) {
                 throw mediaError('MEDIA_UNAVAILABLE','O download por link está desativado. Anexe o vídeo para criar a figurinha.');
             }
-            if (ctx.requestedStickerTool) await ctx.notifyStickerProgress?.(ctx.signal);
+            await ctx.notifyStickerProgress?.(ctx.signal);
             const download = ctx.stickerUrl ? await service.download(ctx.stickerUrl,'video',ctx.signal) : null;
             try {
                 let media;
@@ -148,7 +149,7 @@ function createToolExecutor(overrides = {}) {
             try {
                 ctx.signal?.throwIfAborted();
                 const buffer = result.localFilePath ? fs.readFileSync(result.localFilePath) : Buffer.from((await require('../utils/network').safeGet(result.imageUrl,{responseType:'arraybuffer',signal:ctx.signal})).data);
-                const caption = (ctx.mediaCaption && !/\b(gerando|aguard|criando)\b/i.test(ctx.mediaCaption)) ? ctx.mediaCaption : (args.prompt || 'Imagem gerada pela Hikari.');
+                const caption = (ctx.mediaCaption && !/\b(gerando|aguard|criando)\b/i.test(ctx.mediaCaption)) ? ctx.mediaCaption : (stripPrivateReasoning(args.prompt) || 'Imagem gerada pela Hikari.');
                 await ctx.send({image:buffer,caption});
                 ctx.mediaSent = true;
             } finally { if (result.localFilePath) fs.rmSync(result.localFilePath,{force:true}); }

@@ -103,3 +103,47 @@ test('erro de provedor registra a causa devolvida pela API sem expor a chave',as
     assert.match(warnings[0].details,/400.*Invalid request/);
     assert.ok(!warnings[0].details.includes('secret-test-key'));
 });
+
+const publicDownloadAnswer = 'Me manda o link aqui ou usa >baixar_video.';
+const unmarkedReasoning = 's asking how to download a video. The download_video tool seems appropriate for this. The user mentioned the command in the prompt. Therefore, I should explain how to use it. I need to tell the user to provide a URL.';
+
+test('rejeita o raciocínio da captura mesmo colado à resposta na mesma linha', () => {
+    const mixed = unmarkedReasoning + publicDownloadAnswer;
+    assert.equal(stripThinking(mixed), '');
+    assert.equal(stripThinking(mixed,{keepToolCode:true}), '');
+    assert.equal(stripThinking(publicDownloadAnswer), publicDownloadAnswer);
+    assert.equal(stripThinking('I recommend using >baixar_video.'), 'I recommend using >baixar_video.');
+    assert.equal(stripThinking(JSON.stringify({thought_trace:'detalhe privado'})), '');
+    assert.equal(stripThinking(JSON.stringify({thought:'detalhe privado', response:publicDownloadAnswer})), publicDownloadAnswer);
+});
+
+test('tenta outra resposta sem publicar raciocínio nem interpretar o código que o acompanha', async t => {
+    let served = 0;
+    mock(t,async()=>response(++served===1
+        ? unmarkedReasoning + ' tool_code print(default_api.download_video(url="https://example.com"))'
+        : publicDownloadAnswer));
+    const ctx={history:[],chatId:'test',currentRequest:'Como baixo um vídeo?'};
+    const executed = [];
+    const result=await executeAgentLoop(ctx.currentRequest,ctx,async name=>executed.push(name));
+    assert.deepEqual(executed,[]);
+    assert.equal(result,publicDownloadAnswer);
+    assert.equal(served,2);
+});
+
+test('envia para voz só a fala pública e rejeita uma legenda contaminada', async t => {
+    let served = 0;
+    mock(t,async()=>++served===1
+        ? response(unmarkedReasoning,{tool_calls:[{id:'voice1',type:'function',function:{
+            name:'send_voice_note',
+            arguments:JSON.stringify({text:'<think>texto privado</think>Oi, tudo bem?'})
+        }}]})
+        : response('SEM_RESPOSTA_ADICIONAL'));
+    const ctx={history:[],chatId:'test',currentRequest:'Me manda um oi por voz.',wantsAudio:true};
+    const executed = [];
+    await executeAgentLoop(ctx.currentRequest,ctx,async(name,args,toolCtx)=>{
+        executed.push([name,args.text,toolCtx.mediaCaption]);
+        toolCtx.audioSent=true;
+        return {ok:true};
+    });
+    assert.deepEqual(executed,[['send_voice_note','Oi, tudo bem?','']]);
+});

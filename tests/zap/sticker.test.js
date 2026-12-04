@@ -145,8 +145,9 @@ test('comandos enviam somente a mídia e não acionam a IA', async t => {
 
 test('pedido natural cria figurinha da imagem citada sem visão externa nem resposta duplicada',async t=>{
     const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hikari-sticker-natural-'));
-    const original=axios.post,local=config.localLlmEnabled;
-    t.after(()=>{axios.post=original;config.localLlmEnabled=local;fs.rmSync(directory,{recursive:true,force:true});});
+    const original=axios.post,local=config.localLlmEnabled,vision=config.visionEnabled;
+    config.visionEnabled=false;
+    t.after(()=>{axios.post=original;config.localLlmEnabled=local;config.visionEnabled=vision;fs.rmSync(directory,{recursive:true,force:true});});
     config.localLlmEnabled=true;
     let calls=0;
     axios.post=async(url,payload)=>{

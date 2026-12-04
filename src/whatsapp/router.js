@@ -7,6 +7,7 @@ const {chatJid} = require('./jid');
 const {createToolExecutor} = require('./tools');
 const {logger} = require('../utils/logger');
 const {normalizeMediaUrl} = require('../services/mediaService');
+const {renderPublicCommands} = require('./publicCommands');
 const MEDIA_DOWNLOADS = new Set(['download_audio','download_video','search_and_download_music']);
 const STICKER_COMMANDS = new Set(['sticker','figurinha','sticker_som','toimg','sticker2image']);
 const STICKER_TOOLS = new Set(['create_sticker','create_sound_sticker','sticker_to_image']);
@@ -19,17 +20,9 @@ const TOOL_LABELS = {
     download_video:'Download de vídeo', search_and_download_music:'Deezer', send_voice_note:'Áudio de voz',
     anime_source:'Identificação de anime'
 };
-function stickerIntent(text) {
-    const normalized = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-    if (/\b(?:como (?:eu )?(?:posso )?(?:faco|fazer|crio|criar|transformo|transformar|converto|converter)|nao\s+(?:quero|precisa|faz|faca|cria|crie|transforma|transforme|converte|converta|manda|mande|envia|envie))\b/u.test(normalized)) return null;
-    const requested = /^(?:\s*(?:hikari|hik)[,:\s]+)?\s*(?:uma\s+)?(?:figurinha|sticker|adesivo)(?:\s+(?:com|sem)\s+(?:som|audio))?[\s!.?]*$/u.test(normalized)
-        || /\b(?:faz|faca|fazer|cria|crie|criar|transforma|transforme|transformar|converte|converta|converter|vira|vire|manda|mande|enviar|envia|envie|quero)\b[^.!?\n]{0,100}\b(?:figurinha|sticker|adesivo)\b/u.test(normalized);
-    if (!requested) return null;
-    return /\b(?:com\s+(?:o\s+)?(?:som|audio)|(?:mantem|mantenha|preserva|preserve)\s+(?:o\s+)?(?:som|audio))\b/u.test(normalized)
-        ? 'create_sound_sticker' : 'create_sticker';
-}
 function getHelpText() {
     const p = config.prefix || '>';
+    const [utilities, media, voice] = renderPublicCommands();
     return `*╭───「 HIKARI ZAP 」───*
 *│* Atendimento privado e em grupos
 *╰──────────────────────*
@@ -49,31 +42,13 @@ Use \`${p}ajuda\` ou \`/ajuda\`. A barra funciona como prefixo alternativo nos c
 • "Busca o torrent de <jogo>" — depois escolha um resultado
 • Comece a pergunta com um ponto (ex.: ". Hikari, o que é um eclipse?") para receber uma resposta em voz.
 
-*🔍 BUSCA & UTILITÁRIOS*
-• \`${p}ia_chat <pergunta>\` — Responde à pergunta em texto
-• \`${p}pesquisa <assunto>\` — Busca notícias e fatos na internet
-• \`${p}steam <jogo>\` — Preço e detalhes de jogos na Steam
-• \`${p}moeda <valor> <de> <para>\` — Conversão de moedas (ex: \`${p}moeda 10 USD BRL\`)
-• \`${p}anime\` — Identifica anime por imagem anexada, citada ou por link direto da imagem
+${utilities}
 
-*🎬 MÍDIA & DOWNLOADS*
-• \`${p}view\` — Reenvia mensagem, imagem, vídeo, áudio ou sticker citado
-• \`${p}musica <nome e artista>\` — Busca faixas no Deezer (áudio MP3 ou arquivo FLAC). Peça pelo nome e artista. Para escolher, responda à lista com o número ou use \`${p}musica #1\`
-• \`${p}baixar_video <link>\` — Baixa vídeos (Instagram, TikTok, YouTube, X)
-• \`${p}baixar_audio <link>\` — Extrai áudio de vídeos da internet
-• \`${p}buscar_jogo <nome>\` — Busca jogos nos catálogos locais e lista até 5 resultados
-• \`${p}torrent <nome ou número>\` — Busca por nome ou envia o arquivo do resultado escolhido
-• \`${p}imagem <descrição>\` — Gera imagens por inteligência artificial
-• \`${p}sticker [descrição]\` — Imagem, GIF ou vídeo em figurinha (até 10 s; descrição até 128 caracteres)
-• \`${p}sticker_som [nome]\` — Figurinha experimental com o som de um vídeo (até 10 s)
+${media}
 • Sufixos _crop e _fill valem para sticker, figurinha e sticker_som. _crop corta pelo centro; _fill estica para preencher 512 × 512. Sem sufixo, preservo a imagem inteira.
 • O texto após o comando vira o nome da figurinha (até 128 caracteres). Sem nome, uso projetohikari.com. O autor é sempre Hikari Bot.
-• \`${p}toimg\` ou \`${p}sticker2image\` — Converte figurinha estática em PNG ou animada em GIF
 
-*🎙️ VOZ & TRANSCRIÇÃO*
-• \`${p}falar <texto>\` — Lê em voz alta o texto enviado
-• \`${p}transcrever\` — Converte áudio em texto. Anexe o áudio ao comando ou responda diretamente à mensagem de áudio.
-• \`${p}audio <pergunta>\` — Resposta gerada pela IA em voz
+${voice}
 
 *⚙️ CONTROLE DO CHAT*
 • \`${p}telemetria\` — Seus dados de sessão, latência e estado do bot
@@ -241,11 +216,10 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                 && /^(?:amo+|amei+|adorei+|valeu+|obrigad[oa]+|t[áa]\s+bom|beleza|ok+|kkk+)[\s\p{P}\p{S}]*$/iu.test(rawText.trim());
             const stickerSource = ['image','video'].includes(message.mediaType);
             const canAskForSticker = !cmd.name || ['ia_chat','audio'].includes(cmd.name);
-            const stickerTool = canAskForSticker ? stickerIntent(cmd.name ? cmd.args : rawText) : null;
-            const stickerUrl = stickerTool && !stickerSource
+            const stickerUrl = canAskForSticker && !stickerSource
                 ? normalizeMediaUrl(/https?:\/\/|(?:instagram\.com|instagr\.am)\//i.test(rawText) ? rawText : message.quotedText || rawText)
                 : null;
-            const requestedStickerTool = (stickerSource || stickerUrl) ? stickerTool : null;
+            const stickerInput = canAskForSticker && Boolean(stickerSource || stickerUrl);
             const addressed = !message.isGroup || Boolean(cmd.name || message.isBotMentioned || message.isReplyToBot || matchesBotName(rawText));
             if (!addressed) {
                 logger.zap(`Mensagem em grupo ignorada (não direcionada à Hikari) de "${message.senderName}": "${(message.text || '').slice(0, 80)}"`);
@@ -288,10 +262,9 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
             }
             if ((message.text || '').length > 8000) return sendText('Envie até 8000 caracteres por mensagem.');
             if (!message.text && !message.hasMedia) return;
-            const stickerRequestLane = Boolean(requestedStickerTool) || STICKER_COMMANDS.has(cmd.name) || (
+            const stickerRequestLane = stickerInput || STICKER_COMMANDS.has(cmd.name) || (
                 message.mediaType === 'sticker' && ['', 'ia_chat','audio','view','ver'].includes(cmd.name)
-            ) || (['','ia_chat','audio'].includes(cmd.name) && ['image','video'].includes(message.mediaType) &&
-                /\b(figurinha|sticker|adesivo)\b/iu.test(rawText));
+            );
             const requestQueue = stickerRequestLane ? stickerQueue : isOwner && queue.paused ? ownerQueue : queue;
             let queuedReaction;
             const clearQueuedReaction = async () => {
@@ -310,7 +283,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                 await sendReply({text:'Posição na fila de figurinhas: '+entry.position+' de '+entry.total+' aguardando.'},
                     {queueNotice:true,signal});
             };
-            let mediaAttempted = stickerRequestLane || MEDIA_COMMANDS.has(cmd.name);
+            let mediaAttempted = STICKER_COMMANDS.has(cmd.name) || MEDIA_COMMANDS.has(cmd.name);
             try {
                 const result = await requestQueue.enqueue(message.chatId,async (signal, hold) => {
                     let reacted = '';
@@ -325,7 +298,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                     };
                     try {
                         let stickerWork;
-                        const ctx = {...message,store,isOwner,stickerRequestLane,requestedStickerTool,stickerUrl,signal,
+                        const ctx = {...message,store,isOwner,stickerRequestLane,stickerUrl,signal,
                             notifyStickerProgress: async (progressSignal) => {
                                 if (message.recovered) return;
                                 try {
@@ -349,12 +322,11 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                         signal.throwIfAborted();
                         const execute = (name, args, context) => {
                             if (!ctx.allowTools) return {error:'A mensagem atual é apenas uma reação à conversa.'};
-                            if (MEDIA_DOWNLOADS.has(name)) mediaAttempted = true;
+                            if (MEDIA_DOWNLOADS.has(name) || STICKER_TOOLS.has(name)) mediaAttempted = true;
                             if (STICKER_TOOLS.has(name) && !stickerRequestLane) {
                                 return {error:'Para usar a fila de figurinhas, peça uma figurinha junto da mídia anexada ou citada.'};
                             }
-                            if (requestedStickerTool && STICKER_TOOLS.has(name)) {
-                                if (name !== requestedStickerTool) return {error:'Use a ferramenta de figurinha indicada para o pedido atual.'};
+                            if (stickerInput && (name === 'create_sticker' || name === 'create_sound_sticker')) {
                                 stickerWork ||= hold(() => executeTool(name,args,context));
                                 return stickerWork;
                             }
@@ -460,14 +432,16 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                                 result = await tool('convert_currency',{amount:Number(match[1].replace(',','.')),from:match[2].toUpperCase(),to:match[3].toUpperCase()}); break;
                             }
                             default: {
-                                if (!wantsAudio && !requestedStickerTool && ['', 'ia_chat', 'transcrever'].includes(cmd.name)) {
+                                if (!wantsAudio && !stickerInput && ['', 'ia_chat', 'transcrever'].includes(cmd.name)) {
                                     stopTyping = message.startTyping?.(signal);
                                 }
                                 const wantsQuotedAudio = cmd.name === 'transcrever' ||
                                     /\b(?:transcrev\w*|transcri\w*|[áa]udio|grava[çc][aã]o|dito|disse|falou|resum\w*)\b/iu.test(rawText);
                                 const skipQuotedAudio = message.mediaFromQuote && message.mediaType === 'audio' &&
                                     Boolean(rawText.trim()) && !wantsQuotedAudio;
-                                const media = !requestedStickerTool && message.hasMedia && !skipQuotedAudio ? await ctx.getMedia() : null;
+                                const deferAttachment = stickerInput && (message.mediaType === 'video' ||
+                                    (message.mediaType === 'image' && !config.visionEnabled));
+                                const media = !deferAttachment && message.hasMedia && !skipQuotedAudio ? await ctx.getMedia() : null;
                                 if (media) await markReact();
                                 let prompt = ['audio','ia_chat'].includes(cmd.name) ? cmd.args : (isDotVoice ? rawText.trim().replace(/^\.\s*/, '') : message.text || '');
                                 ctx.currentRequest = prompt;
@@ -477,9 +451,12 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                                     result = await hold(() => transcribe(media,signal)); break;
                                 }
                                 if (cmd.name && !['audio','ia_chat'].includes(cmd.name)) throw new Error(`Comando desconhecido. Use ${config.prefix || '>'}ajuda.`);
-                                const stickerFromImage = media?.type === 'image' && /\b(figurinha|sticker|adesivo)\b/iu.test(ctx.currentRequest);
-                                const visionDisabled = !config.visionEnabled && ['image','sticker'].includes(media?.type) && !stickerFromImage;
-                                if (visionDisabled) {
+                                const visionDisabled = !config.visionEnabled && ['image','sticker'].includes(media?.type);
+                                if (stickerInput) {
+                                    const source = stickerUrl ? 'link de vídeo compatível' : message.mediaType === 'video' ? 'vídeo ou GIF' : 'imagem';
+                                    prompt += '\n[Mídia disponível no pedido: ' + source + '. A presença de mídia não é um pedido por si só.]';
+                                }
+                                if (visionDisabled || (deferAttachment && message.mediaType === 'image')) {
                                     if (!ctx.currentRequest.trim()) {
                                         result = 'A visão computacional está desativada. Você pode enviar uma pergunta em texto.';
                                         break;
@@ -500,10 +477,8 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                                     prompt += `\n[Descrição da figurinha recebida ou citada; primeiro quadro se animada]\n${await describe({type:'image',buffer,mimetype:'image/png'},signal)}`;
                                 }
                                 else if (media?.type === 'image') {
-                                    if (stickerFromImage) prompt += '\n[Imagem anexada ou citada disponível para create_sticker.]';
-                                    else prompt += `\n[Descrição da imagem recebida]\n${await describe(media,signal)}`;
+                                    prompt += `\n[Descrição da imagem recebida]\n${await describe(media,signal)}`;
                                 }
-                                else if (media?.type === 'video' && /\b(figurinha|sticker|adesivo)\b/iu.test(prompt)) prompt += '\n[Vídeo ou GIF disponível para create_sticker. Se a pessoa pedir som, use create_sound_sticker quando disponível.]';
                                 else if (media) throw new Error('Para conversar, envie texto, imagem ou áudio.');
                                 if (!prompt.trim()) throw new Error('Envie uma pergunta ou um anexo.');
                                 signal.throwIfAborted();
@@ -513,12 +488,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                                     }) + '\n[Mensagem atual]\n' + prompt
                                     : prompt;
                                 logger.ai(`Disparando agente para "${message.senderName}" no chat ${message.chatId} | Prompt: "${prompt}"`);
-                                try {
-                                    result = await agent(currentPrompt,ctx,execute);
-                                } catch (error) {
-                                    if (!requestedStickerTool || stickerWork || signal.aborted || error.code !== 'AI_UNAVAILABLE') throw error;
-                                }
-                                if (requestedStickerTool && !stickerWork) result = await tool(requestedStickerTool,{});
+                                result = await agent(currentPrompt,ctx,execute);
                                 if (stickerWork) await stickerWork;
                                 if (isDotVoice || cmd.name === 'audio') {
                                     if (typeof result === 'string' && result.trim() && !ctx.mediaSent) {
