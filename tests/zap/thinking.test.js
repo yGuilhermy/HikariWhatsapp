@@ -147,3 +147,10 @@ test('envia para voz só a fala pública e rejeita uma legenda contaminada', asy
     });
     assert.deepEqual(executed,[['send_voice_note','Oi, tudo bem?','']]);
 });
+
+test('raciocínio sem rótulo sobre um relato incompleto nunca vira resposta',()=>{
+    const {stripPrivateReasoning}=require('../../src/handlers/privateReasoning');
+    const leak="s asking to report a bug to the creator. They haven't specified the bug yet. The notify_creator tool can be used for this purpose, but it requires a message argument. Therefore, the model needs to ask the user for details about the bug.";
+    assert.equal(stripPrivateReasoning(leak+' Qual foi o problema?'),'');
+    assert.equal(stripPrivateReasoning('Qual foi o problema?'),'Qual foi o problema?');
+});

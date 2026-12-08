@@ -22,8 +22,6 @@ function stripThinking(text, {keepToolCode = false} = {}) {
             }
         } catch (_) {}
     }
-    // Keep compatibility calls only for the internal tool parser, after removing
-    // reasoning. They are still removed from all user-facing output.
     if (keepToolCode) return clean.trim();
     return clean
         .replace(/\[Hikari enviou [^\]]+\]\s*/gi, '')
@@ -123,12 +121,12 @@ function extractPseudoToolCalls(content, availableTools) {
     return calls.length ? calls : null;
 }
 
-async function completion(messages, signal, toolOption = true) {
+async function completion(messages, signal, toolOption = true, isolated = false) {
     const system = messages[0]?.role === 'system' ? messages[0] : null;
     const conversation = system ? messages.slice(1) : messages;
     const responseRules = 'Responda somente com a fala final para o usuário. Mantenha raciocínio e planejamento internos e use o canal de ferramentas para chamadas.';
     messages = [
-        {role:'system', content: [commandGuidance(), system?.content, responseRules].filter(Boolean).join('\n\n')},
+        {role:'system', content: [isolated ? null : commandGuidance(), system?.content, responseRules].filter(Boolean).join('\n\n')},
         ...conversation.map(message => message.role === 'assistant' && message.content
             ? {...message,content:stripThinking(message.content) || null} : message)
     ];
@@ -208,6 +206,8 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
     const toolContext = Object.create(ctx, {
         deferSelection: {value:(tool,text,remember) => selectionMenus.push({tool,text,remember})},
         signal: {value:signal},
+        reviewCreatorFeedback: {value:async (policy,input) =>
+            (await completion([{role:'system',content:policy},{role:'user',content:input}],signal,false,true)).content},
         send: {value:(payload, options) => {
             signal.throwIfAborted();
             return ctx.send(payload,{...options,signal});
@@ -221,6 +221,7 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
     const activeTools = tools.filter(({function: {name}}) =>
         (!['download_audio','download_video'].includes(name) || canDownload) &&
         (name !== 'search_and_download_music' || config.capabilities?.deezer !== false) &&
+        (name !== 'notify_creator' || (config.creatorFeedbackDailyLimit > 0 && ctx.sendCreatorFeedback && ctx.store?.reserveCreatorFeedback)) &&
         (name !== 'send_voice_note' || ctx.wantsAudio) &&
         (name !== 'generate_image' || explicitlyRequestsImage(sourceRequest)) &&
         (name !== 'create_sticker' || (ctx.stickerRequestLane !== false && ['image','video'].includes(stickerSourceType))) &&
@@ -256,6 +257,7 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
     let waitingForMusicChoice = false;
     let repaired = false;
     let exhausted = false;
+    let creatorFeedbackCalled = false;
 
     function needsExplanation(entry) {
         const hasMusic = (ctx.mediaSent || ctx.audioSent) && used.has('search_and_download_music');
@@ -322,7 +324,6 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
         const pendingSteam = calls.some(call => call.function.name === 'check_steam');
         messages.push({role:'assistant',content:null,tool_calls:calls});
         const priorMenus = selectionMenus.length;
-        // The price available at the start of a batch is the only one the model has seen.
         const knownPrice = steamPrice;
         for (const call of calls) {
             signal.throwIfAborted();
@@ -358,6 +359,10 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
                         throw new Error('Use o valor numérico e a moeda do último resultado da Steam.');
                     }
                 }
+                if (name === 'notify_creator') {
+                    if (creatorFeedbackCalled) throw new Error('Já tratei o recado desta mensagem.');
+                    creatorFeedbackCalled = true;
+                }
                 const key = JSON.stringify([name, canonical(args)]);
                 if (seen.has(key)) {
                     result = seen.get(key);
@@ -389,6 +394,8 @@ async function executeAgentLoop(prompt, ctx, executeTool) {
             }
             messages.push({role:'tool',tool_call_id:call.id,content:serializeResult(result)});
         }
+        if (creatorFeedbackCalled && ctx.toolReplySent && !selectionMenus.length &&
+            results.every(entry => entry.name === 'notify_creator')) return finalText('');
         if (ctx.mediaSent && (used.has('create_sticker') || used.has('create_sound_sticker')) &&
             !results.some(needsExplanation) && !selectionMenus.length) return finalText('');
         if (selectionMenus.length > priorMenus) {

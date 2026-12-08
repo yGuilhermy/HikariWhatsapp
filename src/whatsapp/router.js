@@ -18,11 +18,14 @@ const TOOL_LABELS = {
     search_game:'Busca de jogos', download_game_torrent:'Envio de torrent', generate_image:'Geração de imagem',
     create_sticker:'Figurinha', create_sound_sticker:'Figurinha com som', sticker_to_image:'Imagem da figurinha', download_audio:'Download de áudio',
     download_video:'Download de vídeo', search_and_download_music:'Deezer', send_voice_note:'Áudio de voz',
-    anime_source:'Identificação de anime'
+    anime_source:'Identificação de anime', notify_creator:'Recado ao criador'
 };
 function getHelpText() {
     const p = config.prefix || '>';
     const [utilities, media, voice] = renderPublicCommands();
+    const creatorFeedbackHelp = config.creatorJid && config.creatorFeedbackDailyLimit > 0
+        ? '\n• "Hikari, manda essa sugestão pro seu criador: [sua ideia]"'
+        : '';
     return `*╭───「 HIKARI ZAP 」───*
 *│* Atendimento privado e em grupos
 *╰──────────────────────*
@@ -39,7 +42,7 @@ Use \`${p}ajuda\` ou \`/ajuda\`. A barra funciona como prefixo alternativo nos c
 • "Hikari, faz uma figurinha desse vídeo" — anexe ou cite a mídia, ou envie o link do vídeo
 • "Cria uma imagem de um gato astronauta"
 • "Baixa esse vídeo: <link>" ou "baixa a música <nome e artista>"
-• "Busca o torrent de <jogo>" — depois escolha um resultado
+• "Busca o torrent de <jogo>" — depois escolha um resultado${creatorFeedbackHelp}
 • Comece a pergunta com um ponto (ex.: ". Hikari, o que é um eclipse?") para receber uma resposta em voz.
 
 ${utilities}

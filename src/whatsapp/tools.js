@@ -6,6 +6,7 @@ const schemas = require('../data/mcp_tools.json');
 const {logger} = require('../utils/logger');
 const {mediaError} = require('../services/mediaErrors');
 const {checkMediaSize} = require('../services/mediaService');
+const {notifyCreator} = require('./creatorFeedback');
 
 function validate(name, args) {
     const schema = schemas.find(x => x.function.name === name)?.function.parameters;
@@ -77,6 +78,7 @@ function createToolExecutor(overrides = {}) {
         validate(name,args);
         if (ctx.onToolStart) await ctx.onToolStart(name);
         ctx.signal?.throwIfAborted();
+        if (name === 'notify_creator') return notifyCreator(args,ctx,config.creatorFeedbackDailyLimit);
         logger.event('tool', 'tool', `Iniciando execução da ferramenta "${name}" | args: ${JSON.stringify(args)}`);
         if (name === 'create_sticker' || name === 'create_sound_sticker') {
             const withSound = name === 'create_sound_sticker';

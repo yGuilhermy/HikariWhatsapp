@@ -8,6 +8,7 @@ const {openAuthState} = require('./authState');
 const {disconnectAction} = require('./login');
 const {identityHistoryFilter,createIncomingMonitor,incomingKind} = require('./incoming');
 const {createRouter} = require('./router');
+const {sendWithServerAck} = require('./creatorFeedback');
 const {logger,errorReporter} = require('../utils/logger');
 const {formatOwnerAlert} = require('../utils/errorReporter');
 const {mediaError} = require('../services/mediaErrors');
@@ -520,6 +521,20 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
             };
             normalized.startTyping = signal => typing.start(normalized.replyJid,signal);
             let readReceiptAttempted = false;
+            const markSending = () => {
+                if (attemptedSend) return;
+                inbox.markSending(requestId);
+                attemptedSend = true;
+            };
+            if (config.creatorJid) {
+                normalized.sendCreatorFeedback = (text, signal) => {
+                    const messageId = wa.generateMessageIDV2(currentSocket.user?.id);
+                    return sendWithServerAck(currentSocket.ws,messageId,(deadline,started) =>
+                        sendLimited(currentSocket,config.creatorJid,{text,linkPreview:null},{
+                            messageId,reportOnly:true,beforeSend:() => { markSending(); started(); }
+                        },deadline,'notice'),signal);
+                };
+            }
             normalized.send = async (payload, options = {}) => {
                 const targetJid = options.targetJid || payload.targetJid || normalized.replyJid;
                 const replyingHere = targetJid === normalized.replyJid || targetJid === normalized.transportJid;
@@ -533,9 +548,7 @@ async function start({choosePairing,showPairingCode,store = new Store(),baileys}
                     sendOptions.beforeSend = () => {
                         options.signal?.throwIfAborted();
                         if (stopping || socket !== currentSocket) throw new Error('Conexão interrompida antes do envio.');
-                        if (options.queueNotice || attemptedSend) return;
-                        inbox.markSending(requestId);
-                        attemptedSend = true;
+                        if (!options.queueNotice) markSending();
                     };
                     const sent = await sendLimited(currentSocket, targetJid, content, sendOptions, options.signal,
                         options.queueNotice ? 'notice' : options.help ? 'help' : options.stickerDelivery ? 'sticker' : 'normal');
