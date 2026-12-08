@@ -169,3 +169,25 @@ test('pedido natural cria figurinha da imagem citada sem visão externa nem resp
     assert.ok(sent[1].sticker);
     assert.equal(calls,1);
 });
+
+test('aceita uma única vez o comando em mídia com upload HD complementar', async () => {
+    const { normalizeMessageContent, proto } = await import('baileys');
+    const jid = '5511999999999@s.whatsapp.net';
+    const key = id => ({id,remoteJid:jid});
+    const { HD_VIDEO_CHILD, SD_VIDEO_PARENT } = proto.ContextInfo.PairedMediaType;
+    const { HD_IMAGE_DUAL_UPLOAD, MEDIA_ALBUM } = proto.MessageAssociation.AssociationType;
+    const video = {caption:'>sticker_som_crop',contextInfo:{pairedMediaType:SD_VIDEO_PARENT}};
+    const original = {key:key('original'),message:{videoMessage:video}};
+    const hdVideo = {key:key('video-hd'),message:{associatedChildMessage:{message:{
+        videoMessage:{...video,contextInfo:{pairedMediaType:HD_VIDEO_CHILD}}
+    }}}};
+    const childImage = type => ({key:key('associated-image'),message:{
+        messageContextInfo:{messageAssociation:{associationType:type,parentMessageKey:original.key}},
+        associatedChildMessage:{message:{imageMessage:{caption:'>sticker'}}}
+    }});
+    assert.deepEqual([original,hdVideo,childImage(HD_IMAGE_DUAL_UPLOAD)]
+        .map(raw=>normalizeIncoming(raw,normalizeMessageContent)).filter(Boolean).map(msg=>msg.id), ['original']);
+    assert.equal(normalizeIncoming(childImage(MEDIA_ALBUM),normalizeMessageContent).id,'associated-image');
+    const standalone = {key:key('standalone'),message:{videoMessage:{caption:video.caption}}};
+    assert.equal(normalizeIncoming(standalone,normalizeMessageContent).id,'standalone');
+});

@@ -83,6 +83,15 @@ function normalizeIncoming(raw, normalizeMessageContent, {botJids = [], sentMess
         !['conversation','extendedTextMessage','imageMessage','videoMessage','audioMessage','stickerMessage'].some(type=>content[type])) return null;
     const textNode = content.extendedTextMessage || content.imageMessage || content.videoMessage || content.audioMessage || content.stickerMessage || {};
     const context = textNode.contextInfo || {};
+    // WhatsApp sends the HD copy with a separate message key in a dual upload.
+    const pairedType = context.pairedMediaType;
+    if (pairedType === 2 || pairedType === 4) return null; // HD_VIDEO_CHILD / HD_IMAGE_CHILD
+    const associations = [raw.message, content].map(message => message.messageContextInfo?.messageAssociation);
+    if (associations.some(association => {
+        const parentId = association?.parentMessageKey?.id;
+        const type = association?.associationType;
+        return parentId && parentId !== raw.key.id && (type === 5 || type === 10); // HD video/image dual upload
+    })) return null;
     const quoted = context.quotedMessage;
     const currentType = ['image','audio','video','sticker'].find(t => content[`${t}Message`]);
     const quotedContent = quoted ? normalizeMessageContent(quoted) || {} : {};
