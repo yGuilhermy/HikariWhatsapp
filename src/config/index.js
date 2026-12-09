@@ -7,6 +7,7 @@ const defaults = {
     geminiModelFallback2:'gemini-3.8-flash',geminiModelFallback3:'gemini-3.7-flash',
     geminiUrl:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
     hfToken:'',hfApiUrl:'https://router.huggingface.co/v1/chat/completions',hfModel:'Qwen/Qwen3.8-27B',
+    cloudflareAccountId:'',cloudflareAiToken:'',pollinationsApiKey:'',
     hordeImageApiKey:'0000000000',localLlmEnabled:false,localLlmUrl:'http://localhost:1234/v1/chat/completions',
     localLlmModel:'local-model',lmStudioApiKey:'',braveApiKey:'',modalTtsEndpoint:'',hfTtsEndpoint:'',
     voiceSpeed:1.15,voiceTemperature:0.65,voiceMaxChars:1000,ytdlpCookiesPath:''
@@ -14,6 +15,7 @@ const defaults = {
 const config={...defaults,root};
 const envMap={COMMAND_PREFIX:'prefix',BOT_NAME:'botName',SAVE_HISTORY:'saveHistory',GEMINI_API_KEY:'geminiApiKeys',GEMINI_MODEL:'geminiModel',
     GEMINI_MODEL_FALLBACK:'geminiModelFallback',GEMINI_URL:'geminiUrl',HF_TOKEN:'hfToken',HF_MODEL:'hfModel',HF_API_URL:'hfApiUrl',
+    CLOUDFLARE_ACCOUNT_ID:'cloudflareAccountId',CLOUDFLARE_AI_TOKEN:'cloudflareAiToken',POLLINATIONS_API_KEY:'pollinationsApiKey',
     GEMINI_MODEL_FALLBACK_2:'geminiModelFallback2',GEMINI_MODEL_FALLBACK_3:'geminiModelFallback3',
     HORDE_IMAGE_API_KEY:'hordeImageApiKey',LOCAL_LLM_ENABLED:'localLlmEnabled',LOCAL_LLM_URL:'localLlmUrl',LOCAL_LLM_MODEL:'localLlmModel',
     LMSTUDIO_API_KEY:'lmStudioApiKey',BRAVE_API_KEY:'braveApiKey',MODAL_TTS_ENDPOINT:'modalTtsEndpoint',HF_TTS_ENDPOINT:'hfTtsEndpoint',
