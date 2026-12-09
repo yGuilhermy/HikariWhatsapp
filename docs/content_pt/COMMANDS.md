@@ -46,19 +46,13 @@ Comece a pergunta com um ponto para receber a resposta em nota de voz.
 | `>view [--dm]`, `>ver` | Reenvia texto ou mídia. Em grupos, use --dm para receber no privado. |
 | `>cancelar`, `>parar` | Interrompe pedidos do chat. Quando usado pelo dono, cancela pedidos de todos os chats. |
 | `>limpar`, `>hdel` | Apaga o contexto recente da conversa. Em grupo, só o dono do bot pode usar. |
-| `>ajuda`, `>help` | Mostra o menu de ajuda. |
+| `>ajuda`, `>help` | Mostra os comandos de uso geral e indica o guia no site. |
 | `>telemetria`, `>diagnostico` | Mostra dados do usuário e do chat, tempo de resposta e estado do bot. |
 | `>ping` | Mostra o tempo entre receber o pedido e preparar a resposta, sem contar a entrega pelo WhatsApp. |
 | `>userinfo` | Mostra dados do usuário e da conversa, incluindo o tipo de identificador. |
 
 ## Comandos exclusivos do proprietário
 
-Apenas o dono do bot pode usar estes comandos, conforme a configuração da instância.
-
-| Comando e aliases | O que faz |
-| :--- | :--- |
-| `>pausar` | Pausa o atendimento e cancela a fila. |
-| `>retomar` | Retoma o atendimento. |
-| `>fila` | Mostra quantos pedidos estão ativos, quantos aguardam e se o atendimento está pausado. |
+Consulte os [comandos exclusivos do proprietário no site](https://projetohikari.com/docs/whatsapp/comandos/#comandos-exclusivos-do-propriet%C3%A1rio).
 
 [Emojis e reações](https://projetohikari.com/docs/whatsapp/comandos/#emojis-e-reacoes) · [Voltar à documentação](./README.md)

@@ -10,6 +10,11 @@ const {normalizeMediaUrl} = require('../services/mediaService');
 const {renderPublicCommands} = require('./publicCommands');
 const MEDIA_DOWNLOADS = new Set(['download_audio','download_video','search_and_download_music']);
 const STICKER_COMMANDS = new Set(['sticker','figurinha','sticker_som','toimg','sticker2image']);
+const OWNER_COMMANDS = new Map([
+    ['pausar', 'Pausa o atendimento e cancela a fila.'],
+    ['retomar', 'Retoma o atendimento.'],
+    ['fila', 'Mostra os pedidos ativos, os pendentes e o estado do atendimento.']
+]);
 const STICKER_TOOLS = new Set(['create_sticker','create_sound_sticker','sticker_to_image']);
 const MEDIA_COMMANDS = new Set(['view','ver','sticker_som','baixar_audio','baixar_musica','baixar_video','musica','baixar_musica_deezer']);
 const TOOL_REACTIONS = {search_web:'🔎',check_steam:'🎮',search_game:'🧲',download_game_torrent:'📦',convert_currency:'💱',generate_image:'🎨',create_sticker:'✂️',create_sound_sticker:'✂️',sticker_to_image:'🖼️',download_video:'🎬',download_audio:'🎵',search_and_download_music:'🎵',send_voice_note:'🎙️',anime_source:'🔍'};
@@ -57,20 +62,19 @@ ${voice}
 • \`${p}telemetria\` — Seus dados de sessão, latência e estado do bot
 • \`${p}ping\` — Tempo entre receber o pedido e preparar a resposta
 • \`${p}userinfo\` — Seus dados e os da conversa
-• \`${p}cancelar\` — Interrompe qualquer operação em andamento
+• \`${p}cancelar\` — Interrompe os pedidos desta conversa
 • \`${p}limpar\` — Apaga o contexto recente. Em grupo, só o dono pode usar.
 • \`${p}ajuda\` — Exibe este menu
 
-*👑 DONO*
-• \`${p}pausar\` — Pausa o atendimento e cancela a fila
-• \`${p}retomar\` — Retoma o atendimento
-• \`${p}fila\` — Mostra o estado da fila
-
-────────────────────────
-Site oficial: https://projetohikari.com/
-
-Comandos, aliases e reações:
+Veja mais no site:
 https://projetohikari.com/docs/whatsapp/comandos/`;
+}
+function getAdminHelpText() {
+    const prefix = config.prefix || '>';
+    const rows = [...OWNER_COMMANDS].map(([name, description]) => '• `' + prefix + name + '` — ' + description);
+    rows.push('• `' + prefix + 'limpar` — Apaga o contexto da conversa, inclusive em grupos.');
+    rows.push('• `' + prefix + 'cancelar` — Cancela os pedidos de todos os chats quando usado pelo dono.');
+    return ['*Administração da HikariZap*', ...rows, '\nGuia do proprietário: https://projetohikari.com/docs/whatsapp/comandos/#comandos-exclusivos-do-propriet%C3%A1rio'].join('\n');
 }
 const HELP = getHelpText();
 const TERMS = 'Hikari Zap ativa para amigos e grupos autorizados.';
@@ -240,7 +244,8 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                 if (res.aborted || res.dropped) return sendText('Operação cancelada com sucesso.');
                 return sendText('Nenhuma operação em andamento para cancelar.');
             }
-            if (isOwner && ['pausar','retomar','fila'].includes(cmd.name)) {
+            if (OWNER_COMMANDS.has(cmd.name)) {
+                if (!isOwner) return message.react?.('🔒');
                 if (cmd.name === 'pausar') { queue.pause(); stickerQueue.pause(); return message.react?.('\u23f8\ufe0f'); }
                 if (cmd.name === 'retomar') { queue.resume(); stickerQueue.resume(); return message.react?.('\u25b6\ufe0f'); }
                 if (cmd.name === 'fila') return sendText(`Ativa: ${queue.activeCount ?? (queue.active ? 1 : 0)}; aguardando: ${queue.items.length}; pausada: ${queue.paused}.\nFigurinhas: ${stickerQueue.activeCount} ativa(s), ${stickerQueue.items.length} aguardando.`);
@@ -250,8 +255,12 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
             if (!cmd.name && message.isReplyToBot && quotesMusicMenu && (choice || /^#?[1-5](?:\s|$)/u.test(choiceText))) {
                 return sendText('Responda à sua lista válida com o número da faixa ou peça uma nova busca.');
             }
-            if (['ajuda','help'].includes(cmd.name)) {
-                try { return await sendReply({text:getHelpText()}, {help:true}); }
+            const isAdminHelp = cmd.name === 'ajuda_admin';
+            if (isAdminHelp || ['ajuda','help'].includes(cmd.name)) {
+                if (isAdminHelp && !isOwner) return message.react?.('🔒');
+                if (isAdminHelp && message.isGroup) return sendText('Abra uma conversa privada com a Hikari para consultar o menu administrativo.');
+                const helpText = isAdminHelp ? getAdminHelpText() : getHelpText();
+                try { return await sendReply({text:helpText}, {help:true}); }
                 catch (error) {
                     if (error.code === 'SEND_QUEUE_FULL') return signalBackpressure(message);
                     throw error;
