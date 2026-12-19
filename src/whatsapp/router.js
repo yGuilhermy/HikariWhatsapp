@@ -250,7 +250,7 @@ function createRouter({store, queue = new Queue(config.maxQueue,queueOptions()),
                 if (cmd.name === 'retomar') { queue.resume(); stickerQueue.resume(); return message.react?.('\u25b6\ufe0f'); }
                 if (cmd.name === 'fila') return sendText(`Ativa: ${queue.activeCount ?? (queue.active ? 1 : 0)}; aguardando: ${queue.items.length}; pausada: ${queue.paused}.\nFigurinhas: ${stickerQueue.activeCount} ativa(s), ${stickerQueue.items.length} aguardando.`);
             }
-            if (queue.paused && !isOwner) return sendText('A Hikari está pausada para manutenção.');
+            if (queue.paused && !isOwner) return sendText('⏸️ A Hikari está temporariamente pausada. Se precisar de ajuda, fale com o responsável pelo bot.');
             if (musicChoice === 'ambiguous') return sendText('Há uma lista de músicas e outra de jogos na mesma mensagem. Use ' + (config.prefix || '>') + 'musica #1 ou ' + (config.prefix || '>') + 'torrent 1 para indicar a lista.');
             if (!cmd.name && message.isReplyToBot && quotesMusicMenu && (choice || /^#?[1-5](?:\s|$)/u.test(choiceText))) {
                 return sendText('Responda à sua lista válida com o número da faixa ou peça uma nova busca.');

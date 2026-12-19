@@ -21,9 +21,10 @@ test('preserva o erro local quando o envio falha e limita as notificações',asy
     let date = 1700000000000;
     const reporter = createErrorReporter({root,directory,now:()=>date,onFailure:kind=>failures.push(kind)});
     const remove = reporter.setNotifier(record=>{ alerts.push(record); throw Error('falha da DM'); });
-    const error = Object.assign(new Error('private-chat-token-123 5511999991234 https://example.com/?secret=test'),{code:'AI_UNAVAILABLE'});
+    const error = Object.assign(new Error('Falha ao consultar modelo 5511999991234 https://example.com/?secret=test token=private-chat-token-123'),{code:'AI_UNAVAILABLE'});
+    error.response = {status:503,data:{error:{message:'Modelo temporariamente indisponível',code:'MODEL_DOWN'},prompt:'prompt privado'}};
     error.stack += '\n    at complete ('+path.join(root,'src/services/aiProviders.js')+':180:4)';
-    const details={category:'ERROR',event:'request-failure',args:['prompt privado',error],status:503};
+    const details={category:'ERROR',event:'request-failure',args:['Consulta de IA',error],status:503};
     const first = reporter.capture(details);
     reporter.capture(details);
     await wait(0);
@@ -44,6 +45,8 @@ test('preserva o erro local quando o envio falha e limita as notificações',asy
     const file = fs.readFileSync(path.join(directory,'log-err-00.log'),'utf8');
     assert.equal(file.trim().split('\n').length,4);
     assert.match(file,/AI_UNAVAILABLE|src\/services\/aiProviders\.js/);
+    assert.match(file,/Falha ao consultar modelo/);
+    assert.match(formatOwnerAlert(alerts[0]),/Modelo temporariamente indisponível/);
     assert.doesNotMatch(file,/private-chat-token|prompt privado|5511999991234|example\.com|secret=test/);
     const text = formatOwnerAlert(alerts[0]);
     assert.match(text,/Erro no HikariZap/);
@@ -78,7 +81,7 @@ test('LOG_EFFORT=0 mantém apenas eventos de erro no arquivo local',t => {
         "const {logger}=require('./src/utils/logger');",
         "logger.system('system-private');",
         "logger.warn('warn-private');",
-        "logger.event('error','request-failure',Object.assign(Error('opaque-private'),{code:'ENOTFOUND'}));"
+        "logger.event('error','request-failure',Object.assign(Error('Falha DNS token=opaque-private'),{code:'ENOTFOUND'}));"
     ].join('\n')],{cwd:root,env:{...process.env,LOG_EFFORT:'0',ERROR_LOG_DIR:directory},encoding:'utf8'});
     assert.equal(child.status,0,child.stderr);
     const raw=fs.readFileSync(path.join(directory,'log-err-00.log'),'utf8');
@@ -113,12 +116,13 @@ test('o socket envia o alerta somente ao primeiro dono e preserva dados privados
     const session=await start({baileys,choosePairing:async()=>({method:'qr'})});
     try {
         ev.emit('connection.update',{connection:'open'});
-        logger.event('error','request-failure',Object.assign(Error('private info for 5511999887766'),{code:'MEDIA_TIMEOUT'}));
+        logger.event('error','request-failure',Object.assign(Error('Timeout ao preparar mídia para 5511999887766'),{code:'MEDIA_TIMEOUT'}));
         for (let i=0;i<50 && !sends.length;i++) await wait(10);
         assert.equal(sends.length,1);
         assert.equal(sends[0].jid,'5511000001111@s.whatsapp.net');
         assert.match(sends[0].payload.text,/MEDIA_TIMEOUT/);
-        assert.doesNotMatch(sends[0].payload.text,/private info|5511999887766/);
+        assert.match(sends[0].payload.text,/Timeout ao preparar mídia/);
+        assert.doesNotMatch(sends[0].payload.text,/5511999887766/);
         const record=JSON.parse(fs.readFileSync(path.join(dir,'logs','log-err-00.log'),'utf8'));
         assert.ok(sends[0].payload.text.includes(record.id));
     } finally {

@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const {collectError} = require('./errorDetails');
 
 const codeReasons = {
     AI_UNAVAILABLE:'Nenhum destino de IA elegível respondeu dentro do orçamento.',
@@ -68,44 +69,17 @@ const httpReasons = {
     503:'O serviço está temporariamente indisponível.'
 };
 
-const errorTypes = new Set([
-    'Error','AggregateError','AxiosError','AbortError','Boom','RangeError',
-    'ReferenceError','SyntaxError','TimeoutError','TypeError','URIError'
-]);
-
-function safeStack(stack, root) {
-    if (typeof stack !== 'string') return [];
-    const prefix = path.resolve(root) + path.sep;
-    const frames = [];
-    for (const line of stack.split('\n')) {
-        if (!/^\s+at\s/.test(line)) continue;
-        const start = line.indexOf(prefix);
-        if (start < 0) continue;
-        const match = /^((?:src[\\/][\w.\\/ -]+\.js|index\.js)):(\d{1,7}):(\d{1,5})\)?$/.exec(line.slice(start + prefix.length));
-        if (!match) continue;
-        const file = match[1].replaceAll('\\','/');
-        if (file.includes('..') || ['src/utils/errorReporter.js','src/utils/logger.js','src/utils/logPolicy.js'].includes(file)) continue;
-        frames.push(file+':'+match[2]+':'+match[3]);
-        if (frames.length === 4) break;
-    }
-    return frames;
-}
-
 function makeRecord({category,event,args,status}, root, now) {
-    const error = args.find(value=>value instanceof Error);
-    const code = Object.hasOwn(codeReasons,error?.code) ? error.code : undefined;
-    const rawStatus = status ?? error?.response?.status ?? error?.output?.statusCode ?? error?.statusCode;
-    const http = /^\d{3}$/.test(String(rawStatus)) && Number(rawStatus) >= 400 && Number(rawStatus) <= 599
-        ? Number(rawStatus) : undefined;
-    const frames = safeStack(error?.stack,root);
-    const callers = safeStack(new Error().stack,root);
+    const details = collectError({args,root,fallbackStack:new Error().stack});
+    const {code} = details;
+    const rawStatus = Number(status ?? details.http);
+    const http = Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
     const operation = Object.hasOwn(operations,event) ? operations[event] : 'executar uma rotina do bot';
     return {
         id:randomUUID(), time:new Date(now()).toISOString(), level:'ERROR', category,
         event:Object.hasOwn(operations,event) ? event : 'error',
-        operation, type:errorTypes.has(error?.name) ? error.name : 'Error', code, http,
-        reason:code ? codeReasons[code] : http ? httpReasons[http] || 'O serviço retornou uma falha HTTP.' : 'O código deste erro não foi reconhecido.',
-        origin:callers[0] || frames[0], frames
+        operation, ...details, http,
+        reason:(Object.hasOwn(codeReasons,code) && codeReasons[code]) || (http ? httpReasons[http] || 'O serviço retornou HTTP '+http+'.' : undefined)
     };
 }
 
@@ -156,14 +130,21 @@ function createErrorReporter({root,directory,maxBytes=1048576,files=5,notifyInte
 }
 
 function formatOwnerAlert(record) {
+    const preview = value => value?.length > 600 ? value.slice(0,599)+'…' : value;
     return [
         '*Erro no HikariZap*',
         'ID: '+record.id,
         'Horário (UTC): '+record.time,
         'Operação: '+record.operation,
-        'Motivo: '+record.reason,
+        'Mensagem: '+(preview(record.message) || record.reason || 'Sem mensagem registrada.'),
+        record.context && 'Contexto: '+preview(record.context),
         'Tipo: '+[record.type,record.code,record.http && 'HTTP '+record.http].filter(Boolean).join(' · '),
-        record.origin && 'Origem: '+record.origin
+        record.host && 'Serviço: '+[record.method,record.host].filter(Boolean).join(' '),
+        record.remoteMessage && 'Resposta do serviço: '+preview(record.remoteMessage),
+        record.cause?.message && 'Causa: '+preview(record.cause.message),
+        record.origin && 'Origem: '+record.origin,
+        record.frames?.length && 'Rastro: '+record.frames.slice(0,4).join('\n'),
+        'Registro completo: logs/log-err-*.log'
     ].filter(Boolean).join('\n');
 }
 
